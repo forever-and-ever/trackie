@@ -1,0 +1,31 @@
+schema = 1
+
+[product]
+name = "Trackie"
+package = "trackie"
+identifier = "moe.eternalist.trackie"
+profile = "platform-bound"
+
+[coordinates]
+release-tested = ["linux-x86_64"]
+
+[delivery]
+linux = "cargo"
+
+[[exclusions]]
+coordinate = "macos-aarch64"
+reason = "No Trackie runtime or installation evidence on macOS."
+
+[[exclusions]]
+coordinate = "macos-x86_64"
+reason = "No Trackie runtime or installation evidence on macOS."
+
+[[exclusions]]
+coordinate = "windows-x86_64"
+reason = "No Trackie runtime or installation evidence on Windows."
+
+[[proofs]]
+name = "source"
+laws = ["source"]
+run = ["./check.py"]
+timeout-minutes = 45

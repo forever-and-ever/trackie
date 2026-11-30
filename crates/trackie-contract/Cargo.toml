@@ -1,0 +1,14 @@
+[package]
+name = "trackie-contract"
+description = "Trackie product identity and native acceptance contract"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+keywords = ["parcels", "tracking"]
+categories = ["gui"]
+
+[lints]
+workspace = true

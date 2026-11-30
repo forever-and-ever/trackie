@@ -1,0 +1,30 @@
+[package]
+name = "trackie-engine"
+description = "Trackie parcel tracking, geocoding, and persistence"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+keywords = ["parcels", "tracking"]
+categories = ["gui"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracking-numbers.workspace = true
+trackie-contract.workspace = true
+unicode-normalization.workspace = true
+ureq.workspace = true
+zip.workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "trackie"
+description = "Parcel history on a map"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+keywords = ["parcels", "tracking"]
+categories = ["gui"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+trackie-engine.workspace = true
