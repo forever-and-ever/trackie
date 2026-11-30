@@ -1,0 +1,242 @@
+mod bookkeeper;
+mod canvas;
+mod detail;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod presence;
+mod trace;
+
+use std::time::Instant;
+
+use anyhow::Result;
+use brass_poolrooms::{
+    chrome,
+    water::{Frame, Surface, Wetness},
+};
+use egui::{Context, Rect, Ui};
+use eternalist_apps::{
+    Capabilities, CloseDisposition, Ingress, LivingWait, NativeApp, NativeWake, ProductIdentity,
+    TraceGuard, WindowSpec,
+    egui_wgpu::{Renderer, wgpu},
+};
+use eternalist_cartography::{Archive, Basemap, Cut, Intaglio, Origin, Supply};
+use trackie_contract::{PRODUCT_IDENTIFIER, PRODUCT_NAME};
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use crate::presence::Presence;
+use crate::{
+    bookkeeper::{Bookkeeper, Projection},
+    canvas::Canvas,
+    detail::Selection,
+};
+
+const PRODUCT: ProductIdentity = ProductIdentity::declare(PRODUCT_IDENTIFIER, PRODUCT_NAME);
+
+pub fn run() -> Result<()> {
+    let trace = TraceGuard::arm()?;
+    let ctx = Context::default();
+    chrome::install(&ctx);
+    let result = eternalist_apps::run_with(Ingress::Desktop, ctx, Tracker::raise);
+    trace.flush();
+    result
+}
+
+struct Tracker {
+    canvas: Canvas,
+    book: Bookkeeper,
+    projection: Option<Projection>,
+    worker_fault: Option<String>,
+    selected: Option<Selection>,
+    removing: Option<i64>,
+    removal_fault: Option<String>,
+    water: Surface,
+    wait: LivingWait,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    presence: Option<Presence>,
+    #[cfg(feature = "egui-test")]
+    pins: usize,
+}
+
+impl Tracker {
+    fn raise(ctx: &Context, _: &Ingress) -> Result<Self> {
+        let paths = trackie_engine::paths()?;
+        let wake = NativeWake::from_context(ctx);
+        let book = Bookkeeper::raise(
+            paths.data_dir().to_owned(),
+            paths.cache_dir().to_owned(),
+            wake.clone(),
+        )?;
+        let archive = Archive::cut(paths.data_dir().join("world-z6.pmtiles"), Cut::world(6)?);
+        let origin = Origin::protomaps(paths.cache_dir().join("tiles"), 192 * 1024 * 1024, 10)?;
+        let canvas = Canvas::new(Basemap::raise(
+            ctx,
+            Supply::layered(archive, origin),
+            Intaglio,
+            canvas::ENVELOPE,
+        )?);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let presence = match Presence::raise(PRODUCT, wake) {
+            Ok(presence) => Some(presence),
+            Err(fault) => {
+                eprintln!("could not start Trackie’s tray icon: {fault:#}");
+                None
+            }
+        };
+        Ok(Self {
+            canvas,
+            book,
+            projection: None,
+            worker_fault: None,
+            selected: None,
+            removing: None,
+            removal_fault: None,
+            water: Surface::new(Wetness::Wet),
+            wait: LivingWait::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            presence,
+            #[cfg(feature = "egui-test")]
+            pins: 0,
+        })
+    }
+
+    fn publish(&mut self) {
+        match self.book.next() {
+            Some(Ok(projection)) => {
+                if let Some(id) = self.removing {
+                    if let Some((failed, fault)) = &projection.removal_fault
+                        && *failed == id
+                    {
+                        self.removing = None;
+                        self.removal_fault = Some(fault.clone());
+                    } else if !projection.tracks.iter().any(|track| track.parcel.id == id) {
+                        self.removing = None;
+                        self.selected = None;
+                    }
+                }
+                self.worker_fault = None;
+                self.projection = Some(projection);
+                self.canvas.update_fit();
+            }
+            Some(Err(fault)) => {
+                self.worker_fault = Some(format!("{fault:#}"));
+                self.removing = None;
+            }
+            None => {}
+        }
+    }
+
+    fn removal(&mut self, id: i64) {
+        match self.book.remove(id) {
+            Ok(()) => {
+                self.removal_fault = None;
+                self.removing = Some(id);
+            }
+            Err(error) => self.removal_fault = Some(format!("{error:#}")),
+        }
+    }
+}
+
+impl NativeApp for Tracker {
+    const PRODUCT: ProductIdentity = PRODUCT;
+    const RELEASE: &'static str = env!("CARGO_PKG_VERSION");
+    const WINDOW: WindowSpec = WindowSpec::new(PRODUCT_NAME, [1_200.0, 800.0]);
+
+    fn draw(&mut self, ui: &mut Ui) {
+        self.publish();
+        let tracks = self
+            .projection
+            .as_ref()
+            .map_or(&[][..], |set| set.tracks.as_slice());
+        let notice = self.worker_fault.as_deref().or_else(|| {
+            self.projection
+                .as_ref()
+                .and_then(|set| set.geocoding_fault.as_deref())
+        });
+        let canvas::Presentation { selected, pins } =
+            self.canvas.draw(ui, tracks, &mut self.wait, notice);
+        #[cfg(feature = "egui-test")]
+        {
+            self.pins = pins;
+        }
+        #[cfg(not(feature = "egui-test"))]
+        let _ = pins;
+        if let Some(open) = selected {
+            self.selected = Some(open);
+            self.removal_fault = None;
+        }
+        if let Some(selection) = &mut self.selected {
+            match detail::draw(
+                ui,
+                tracks,
+                selection,
+                self.removing.is_some(),
+                self.removal_fault.as_deref(),
+            ) {
+                detail::Decision::Stay => {}
+                detail::Decision::Close => self.selected = None,
+                detail::Decision::Remove(id) => self.removal(id),
+            }
+        }
+    }
+
+    fn close_requested(&mut self) -> CloseDisposition {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if self.presence.as_ref().is_some_and(Presence::available) {
+            return CloseDisposition::HideOrExit;
+        }
+        CloseDisposition::Exit
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn take_reveal_request(&mut self) -> bool {
+        self.presence.as_ref().is_some_and(Presence::reveal)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn exit_requested(&self) -> bool {
+        self.presence.as_ref().is_some_and(Presence::quit)
+    }
+
+    fn service_deadline(&self, _: Instant) -> Option<Instant> {
+        self.book
+            .deadline()
+            .into_iter()
+            .chain(self.canvas.service_deadline())
+            .min()
+    }
+
+    fn service_deadline_reached(&mut self, now: Instant) -> bool {
+        self.book.tend(now);
+        self.canvas.tend(now)
+    }
+
+    fn water(&mut self, ctx: &Context, pixels_per_point: f32, tooltip_rects: &[Rect]) -> Frame {
+        self.wait.compose(ctx, &mut self.water);
+        self.water.frame(ctx, pixels_per_point, tooltip_rects, None)
+    }
+
+    fn register_gpu(
+        renderer: &mut Renderer,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        capabilities: Capabilities,
+    ) {
+        Basemap::install_gpu(
+            &mut renderer.callback_resources,
+            device,
+            format,
+            capabilities,
+        );
+    }
+
+    #[cfg(feature = "egui-test")]
+    type Observation = trackie_contract::Observation;
+
+    #[cfg(feature = "egui-test")]
+    fn observe(&self, _: bool) -> Self::Observation {
+        trackie_contract::Observation {
+            parcels: self.projection.as_ref().map_or(0, |set| set.tracks.len()),
+            pins: self.pins,
+            popup: self.selected.is_some(),
+        }
+    }
+}

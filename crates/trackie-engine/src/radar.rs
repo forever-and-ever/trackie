@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 use ureq::ResponseExt as _;
+use ureq::http::header::LOCATION;
 
 use anyhow::{Context as _, Result};
 use scraper::{ElementRef, Html, Selector};
@@ -26,7 +27,8 @@ impl Radar {
             Agent::config_builder()
                 .user_agent(USER_AGENT)
                 .timeout_global(Some(Duration::from_secs(30)))
-                .max_redirects(2)
+                .max_redirects(0)
+                .max_redirects_will_error(false)
                 .build()
                 .into(),
         )
@@ -46,6 +48,21 @@ impl Provider for Radar {
             .post(format!("{ORIGIN}/form"))
             .send_form([("tracking_form[tracking_number]", number.as_str())])
             .map_err(connection_failure)?;
+        if page.status().is_redirection() {
+            let location = page
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .context("PackageRadar supplied no tracking address")?;
+            let target = if location.starts_with("/courier/") {
+                format!("{ORIGIN}{location}")
+            } else if location.starts_with("https://packageradar.com/courier/") {
+                location.to_owned()
+            } else {
+                return Err(Failure::Refused(NAME));
+            };
+            page = self.0.get(target).call().map_err(connection_failure)?;
+        }
         let address = page.get_uri().to_string();
         let body = page
             .body_mut()
@@ -184,7 +201,8 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
 fn text(element: ElementRef<'_>) -> String {
     element
         .text()
-        .flat_map(str::split_whitespace)
+        .collect::<String>()
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }

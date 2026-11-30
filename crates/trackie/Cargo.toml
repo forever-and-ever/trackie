@@ -16,3 +16,14 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 trackie-engine.workspace = true
+brass_poolrooms.workspace = true
+crossbeam-channel.workspace = true
+egui.workspace = true
+eternalist-apps.workspace = true
+eternalist-cartography.workspace = true
+geographiclib-rs.workspace = true
+notify.workspace = true
+trackie-contract.workspace = true
+
+[features]
+egui-test = ["eternalist-apps/egui-test", "trackie-contract/observe"]

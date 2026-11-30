@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --release -p trackie --features egui-test --bins
+cargo build --release -p trackie-acceptance
+target=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+exec "$target/release/trackie-acceptance" "$target/release/trackie" "$@"

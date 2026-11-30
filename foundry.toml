@@ -29,3 +29,16 @@ name = "source"
 laws = ["source"]
 run = ["./check.py"]
 timeout-minutes = 45
+
+[[proofs]]
+name = "host"
+laws = ["host"]
+coordinates = ["linux-x86_64"]
+timeout-minutes = 45
+
+[[proofs]]
+name = "native-acceptance"
+laws = ["native-acceptance", "lifecycle", "first-present"]
+run = ["scripts/prove-runtime"]
+coordinates = ["linux-x86_64"]
+timeout-minutes = 45

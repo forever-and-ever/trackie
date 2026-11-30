@@ -12,3 +12,9 @@ categories = ["gui"]
 
 [lints]
 workspace = true
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[features]
+observe = ["dep:serde"]

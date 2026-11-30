@@ -1,0 +1,24 @@
+[package]
+name = "trackie-acceptance"
+description = "Hermetic native acceptance for Trackie"
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+keywords = ["parcels", "tracking"]
+categories = ["gui"]
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+egui-tester.workspace = true
+pmtiles.workspace = true
+tempfile.workspace = true
+trackie-contract = { workspace = true, features = ["observe"] }
+trackie-engine.workspace = true
+zip.workspace = true

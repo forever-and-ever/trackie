@@ -130,3 +130,8 @@ impl<'a> Sources<'a> {
             .unwrap_or_else(|| Failure::Other(anyhow::anyhow!("no tracking source configured"))))
     }
 }
+
+pub fn register(raw: &str, sources: &Sources<'_>) -> Result<()> {
+    let number = TrackingNumber::parse(raw)?;
+    Book::open(paths()?.data_dir())?.add(&number, sources)
+}
