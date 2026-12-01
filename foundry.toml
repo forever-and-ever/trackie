@@ -40,5 +40,6 @@ timeout-minutes = 45
 name = "native-acceptance"
 laws = ["native-acceptance", "lifecycle", "first-present"]
 run = ["scripts/prove-runtime"]
+setup = "x11"
 coordinates = ["linux-x86_64"]
 timeout-minutes = 45

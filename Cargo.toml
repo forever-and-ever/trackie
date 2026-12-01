@@ -133,7 +133,7 @@ brass_poolrooms = "0.16.3"
 crossbeam-channel = "0.5"
 egui = { version = "=0.36.1", default-features = false }
 egui-tester = "0.10.0"
-eternalist-apps = "0.14.0"
+eternalist-apps = "0.15.0"
 eternalist-cartography = "0.1.0"
 geographiclib-rs = { version = "0.2.7", default-features = false }
 notify = "8"
