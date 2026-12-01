@@ -27,7 +27,7 @@ reason = "No Trackie runtime or installation evidence on Windows."
 [[proofs]]
 name = "source"
 laws = ["source"]
-run = ["./check.py"]
+run = ["python3", "check.py", "verify"]
 timeout-minutes = 45
 
 [[proofs]]
