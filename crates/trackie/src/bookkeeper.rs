@@ -12,7 +12,7 @@ use eternalist_apps::{
 use notify::{
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _, recommended_watcher,
 };
-use trackie_engine::{Book, Gazetteer, Parcel, Radar, Sources};
+use trackie_engine::{Book, Gazetteer, Parcel, Provider, Radar, Sources, TrackingNumber};
 
 use crate::trace::Trace;
 
@@ -31,9 +31,15 @@ pub struct Bookkeeper {
     published: SupersedingReceiver<Result<Projection>>,
     check: Sender<()>,
     remove: Sender<i64>,
+    add: Sender<Registration>,
     deadline: Deadline,
     actor: Option<JoinHandle<()>>,
     stop: Sender<()>,
+}
+
+struct Registration {
+    number: String,
+    reply: Sender<Result<()>>,
 }
 
 type Deadline = Arc<Mutex<Option<Instant>>>;
@@ -43,43 +49,63 @@ impl Bookkeeper {
         let (publish, published) = superseding_channel();
         let (check, timed) = bounded(1);
         let (remove, removals) = bounded(1);
+        let (add, additions) = bounded::<Registration>(1);
         let (stop, stopped) = bounded(1);
         let deadline = Deadline::default();
         let alarm = Arc::clone(&deadline);
-        let actor = Builder::new().name("trackie-bookkeeper".into()).spawn(move || {
-            let outcome = Registry::watch(&data, cache).and_then(|(mut registry, changed, _watch)| {
-                let radar = Radar::new();
-                loop {
-                    registry.publish(&alarm, &wake, &publish)?;
-                    select! {
-                        recv(stopped) -> _ => break,
-                        recv(removals) -> message => {
-                            let Ok(id) = message else { break };
-                            registry.remove(id);
-                        },
-                        recv(changed) -> message => {
-                            let Ok(notice) = message else { break };
-                            notice.context("watch parcel book")?;
-                        },
-                        recv(timed) -> message => {
-                            if message.is_err() { break }
-                            if let Err(fault) = registry.book.refresh_one(&Sources::new(&[&radar])) {
-                                eprintln!("{fault:#}");
+        let actor = Builder::new()
+            .name("trackie-bookkeeper".into())
+            .spawn(move || {
+                let outcome =
+                    Registry::watch(&data, cache).and_then(|(mut registry, changed, _watch)| {
+                        let radar = Radar::new();
+                        let providers: [&dyn Provider; 1] = [&radar];
+                        let sources = Sources::new(&providers);
+                        let mut completed: Option<(Sender<Result<()>>, Result<()>)> = None;
+                        loop {
+                            // Publish before confirming registration so the entry can close
+                            // on the same pass that shows the saved parcel.
+                            registry.publish(&alarm, &wake, &publish)?;
+                            if let Some((reply, outcome)) = completed.take() {
+                                let _ = reply.try_send(outcome);
+                                let _ = wake.request_repaint();
                             }
-                        },
-                    }
+                            select! {
+                                recv(additions) -> message => {
+                                    let Ok(Registration { number, reply }) = message else { break };
+                                    let outcome = TrackingNumber::parse(&number)
+                                        .and_then(|number| registry.book.add(&number, &sources));
+                                    completed = Some((reply, outcome));
+                                },
+                                recv(stopped) -> _ => break,
+                                recv(removals) -> message => {
+                                    let Ok(id) = message else { break };
+                                    registry.remove(id);
+                                },
+                                recv(changed) -> message => {
+                                    let Ok(notice) = message else { break };
+                                    notice.context("watch parcel book")?;
+                                },
+                                recv(timed) -> message => {
+                                    if message.is_err() { break }
+                                    if let Err(fault) = registry.book.refresh_one(&sources) {
+                                        eprintln!("{fault:#}");
+                                    }
+                                },
+                            }
+                        }
+                        Ok(())
+                    });
+                if let Err(error) = outcome {
+                    let _ = publish.offer(Err(error));
+                    let _ = wake.request_repaint();
                 }
-                Ok(())
-            });
-            if let Err(error) = outcome {
-                let _ = publish.offer(Err(error));
-                let _ = wake.request_repaint();
-            }
-        })?;
+            })?;
         Ok(Self {
             published,
             check,
             remove,
+            add,
             deadline,
             actor: Some(actor),
             stop,
@@ -88,6 +114,14 @@ impl Bookkeeper {
 
     pub fn next(&self) -> Option<Result<Projection>> {
         self.published.try_recv().ok()
+    }
+
+    pub fn add(&self, number: String) -> Result<Receiver<Result<()>>> {
+        let (reply, outcome) = bounded(1);
+        self.add
+            .try_send(Registration { number, reply })
+            .map_err(|_| anyhow::anyhow!("Could not start checking the parcel."))?;
+        Ok(outcome)
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {

@@ -26,6 +26,14 @@ pub fn paths() -> Result<ProjectDirs> {
         .context("this platform exposes no home directory")
 }
 
+#[derive(Debug, Error)]
+enum NumberFault {
+    #[error("Enter a valid tracking number.")]
+    Invalid,
+    #[error("No supported carrier matches this tracking number. Check it and try again.")]
+    Unrecognized,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TrackingNumber(String);
 
@@ -39,7 +47,7 @@ impl TrackingNumber {
         ensure!(
             (2..=64).contains(&normalized.len())
                 && normalized.bytes().all(|byte| byte.is_ascii_alphanumeric()),
-            "invalid tracking number"
+            NumberFault::Invalid
         );
         Ok(Self(normalized))
     }
@@ -49,8 +57,7 @@ impl TrackingNumber {
     }
 
     fn carrier(&self) -> Result<Carrier> {
-        let found = tracking_numbers::track(&self.0)
-            .context("unrecognized carrier or invalid check digit")?;
+        let found = tracking_numbers::track(&self.0).ok_or(NumberFault::Unrecognized)?;
         Ok(Carrier {
             name: found.courier,
             tracking_url: (!found.tracking_url.is_empty()).then_some(found.tracking_url),

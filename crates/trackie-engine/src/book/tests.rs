@@ -2,7 +2,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::scope;
 use std::time::Duration;
 
-use crate::{Book, Failure, History, Provider, Sources, TrackingNumber};
+use crate::{Book, Failure, History, NumberFault, Provider, Sources, TrackingNumber};
 use anyhow::{Context as _, anyhow};
 use tempfile::tempdir;
 
@@ -106,13 +106,13 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
     );
     assert!(reopened.next_check().expect("deadline").is_none());
     let bad_digit = TrackingNumber::parse("1Z999AA10123456785").expect("number format");
-    assert!(
-        second
-            .add(&bad_digit, &Sources::new(&[&Unreachable]))
-            .expect_err("invalid checksum")
-            .to_string()
-            .contains("check digit")
-    );
+    let error = second
+        .add(&bad_digit, &Sources::new(&[&Unreachable]))
+        .expect_err("invalid checksum");
+    assert!(matches!(
+        error.downcast_ref::<NumberFault>(),
+        Some(NumberFault::Unrecognized)
+    ));
 }
 
 #[test]

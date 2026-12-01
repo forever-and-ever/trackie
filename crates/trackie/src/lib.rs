@@ -1,6 +1,8 @@
 mod bookkeeper;
 mod canvas;
+mod commands;
 mod detail;
+mod entry;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod presence;
 mod trace;
@@ -16,6 +18,8 @@ use egui::{Context, Rect, Ui};
 use eternalist_apps::{
     Capabilities, CloseDisposition, Ingress, LivingWait, NativeApp, NativeWake, ProductIdentity,
     TraceGuard, WindowSpec,
+    command_guide::{CommandGuide, GuideSurfaces},
+    commands::{CommandDispatch, CommandStatus},
     egui_wgpu::{Renderer, wgpu},
 };
 use eternalist_cartography::{Archive, Basemap, Cut, Intaglio, Origin, Supply};
@@ -26,7 +30,9 @@ use crate::presence::Presence;
 use crate::{
     bookkeeper::{Bookkeeper, Projection},
     canvas::Canvas,
+    commands::Edict,
     detail::Selection,
+    entry::Entry,
 };
 
 const PRODUCT: ProductIdentity = ProductIdentity::declare(PRODUCT_IDENTIFIER, PRODUCT_NAME);
@@ -46,6 +52,8 @@ struct Tracker {
     projection: Option<Projection>,
     worker_fault: Option<String>,
     selected: Option<Selection>,
+    entry: Option<Entry>,
+    guide: CommandGuide,
     removing: Option<i64>,
     removal_fault: Option<String>,
     water: Surface,
@@ -87,6 +95,8 @@ impl Tracker {
             projection: None,
             worker_fault: None,
             selected: None,
+            entry: None,
+            guide: CommandGuide::default().with_surfaces(GuideSurfaces::KeyboardOnly),
             removing: None,
             removal_fault: None,
             water: Surface::new(Wetness::Wet),
@@ -141,7 +151,21 @@ impl NativeApp for Tracker {
     const WINDOW: WindowSpec = WindowSpec::new(PRODUCT_NAME, [1_200.0, 800.0]);
 
     fn draw(&mut self, ui: &mut Ui) {
+        if self.entry.as_mut().is_some_and(Entry::settle) {
+            self.entry = None;
+        }
         self.publish();
+        let guide_invoked = self.guide.take_shortcuts(ui.ctx());
+        if !guide_invoked
+            && !self.guide.is_open()
+            && self.selected.is_none()
+            && self.entry.is_none()
+            && let Some(CommandDispatch::Invoke(Edict::AddParcel)) =
+                commands::canon().route(ui.ctx(), &[], |_| CommandStatus::Enabled)
+        {
+            self.entry = Some(Entry::open());
+        }
+
         let tracks = self
             .projection
             .as_ref()
@@ -159,7 +183,13 @@ impl NativeApp for Tracker {
         }
         #[cfg(not(feature = "egui-test"))]
         let _ = pins;
-        if let Some(open) = selected {
+        if self.projection.is_some() && tracks.is_empty() {
+            commands::empty_hint(ui);
+        }
+        if self.entry.is_none()
+            && !self.guide.is_open()
+            && let Some(open) = selected
+        {
             self.selected = Some(open);
             self.removal_fault = None;
         }
@@ -175,6 +205,36 @@ impl NativeApp for Tracker {
                 detail::Decision::Close => self.selected = None,
                 detail::Decision::Remove(id) => self.removal(id),
             }
+        }
+        if let Some(entry) = &mut self.entry
+            && entry.draw(ui, &self.book, &mut self.wait, !self.guide.is_open())
+        {
+            self.entry = None;
+        }
+        let (groups, status) = if self.entry.is_some() {
+            (
+                &[commands::MAP_GUIDE, commands::ENTRY_GUIDE][..],
+                CommandStatus::Disabled("The parcel entry is already open."),
+            )
+        } else if self.selected.is_some() {
+            (
+                &[commands::MAP_GUIDE, commands::PARCEL_GUIDE][..],
+                CommandStatus::Disabled("Close the parcel details first."),
+            )
+        } else {
+            (&[commands::MAP_GUIDE][..], CommandStatus::Enabled)
+        };
+        self.guide.show(
+            ui.ctx(),
+            commands::canon(),
+            &[],
+            |()| "MAP",
+            |_| status,
+            groups,
+        );
+        #[cfg(feature = "egui-test")]
+        if let Some(rect) = self.guide.rect() {
+            eternalist_apps::witness::anchor(ui, trackie_contract::GUIDE, rect);
         }
     }
 

@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
-use egui_tester::{AppCommand, Button, Key, PixelRegion, Probe, Testbed, WindowQuery};
+use egui_tester::{AppCommand, Button, Key, PixelRegion, Probe, Testbed, WindowQuery, X11Session};
 use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
-use trackie_contract::{Observation, POPUP, PRODUCT_NAME, REMOVE, pin};
+use trackie_contract::{
+    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE, pin,
+};
 use trackie_engine::{Book, Failure, History, Provider, Scan, Sources, TrackingNumber, register};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -49,12 +51,14 @@ pub fn run() -> Result<()> {
 
 fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<()> {
     seed_geography(testbed)?;
-    register_fixture(testbed, FIRST)?;
     let app = testbed.launch(AppCommand::new(binary).witness("probes/trackie-start.jsonl"))?;
     let session = testbed.x11_session(&app, WindowQuery::title_exact(PRODUCT_NAME), BOOT)?;
     session.focus()?;
     let mut probe: Probe<Observation> = app.witness()?.typed();
     probe.wait_surface_presented(&app, BOOT)?;
+    verify_commands(testbed, &app, &session, &mut probe, artifacts)?;
+
+    register_fixture(testbed, FIRST)?;
     probe.wait(&app, BOOT, "initial parcel on map", |frame| {
         frame.state.pins == 1
     })?;
@@ -105,6 +109,62 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     })?;
     assert_book(testbed, &[FIRST])?;
     restart.terminate()?;
+    Ok(())
+}
+
+fn verify_commands(
+    testbed: &Testbed,
+    app: &egui_tester::Application<'_>,
+    session: &X11Session<'_, '_>,
+    probe: &mut Probe<Observation>,
+    artifacts: Option<&Path>,
+) -> Result<()> {
+    let hint = settled_anchor(probe, app, EMPTY_HINT)?;
+    let empty = session.capture()?;
+    require_label_pixels(&empty, PixelRegion::anchor(&hint))?;
+
+    let _ = session.key(Key::Character('a'))?;
+    probe.wait_focus(app, ADD_NUMBER, WAIT)?;
+    let field = settled_anchor(probe, app, ADD_NUMBER)?;
+    let entry = session.wait_changed_region(&empty, PixelRegion::anchor(&field), 0.25, 22, WAIT)?;
+    let _ = session.type_text("AAAA")?;
+    let _ = session.key(Key::Return)?;
+    let fault = settled_anchor(probe, app, ADD_FAULT)?;
+    let refusal = session.capture()?;
+    require_label_pixels(&refusal, PixelRegion::anchor(&fault))?;
+    assert_book(testbed, &[])?;
+
+    let _ = session.key(Key::Escape)?;
+    probe.wait(app, WAIT, "parcel entry closed", |frame| {
+        frame.anchor(ADD_NUMBER).is_none()
+    })?;
+    let _ = session.key(Key::Character('?'))?;
+    let card = settled_anchor(probe, app, GUIDE)?;
+    let guide = session.wait_changed_region(&empty, PixelRegion::anchor(&card), 0.25, 22, WAIT)?;
+    let _ = session.key(Key::Escape)?;
+    probe.wait(app, WAIT, "command guide closed", |frame| {
+        frame.anchor(GUIDE).is_none()
+    })?;
+
+    if let Some(artifacts) = artifacts {
+        empty.save_png(artifacts.join("empty.png"))?;
+        entry.save_png(artifacts.join("add-parcel.png"))?;
+        refusal.save_png(artifacts.join("add-refusal.png"))?;
+        guide.save_png(artifacts.join("command-guide.png"))?;
+    }
+    Ok(())
+}
+
+fn require_label_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Result<()> {
+    let crop = frame.crop(region)?;
+    let light = crop
+        .rgba()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|rgb| rgb[0] >= 128 && rgb[1] >= 106 && rgb[2] >= 90)
+        .count();
+    ensure!(light >= 25, "no rendered label in its target region");
     Ok(())
 }
 

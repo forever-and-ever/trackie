@@ -7,6 +7,14 @@ pub const PRODUCT_NAME: &str = "Trackie";
 pub const POPUP: &str = "trackie.parcel";
 #[cfg(feature = "observe")]
 pub const REMOVE: &str = "trackie.remove";
+#[cfg(feature = "observe")]
+pub const EMPTY_HINT: &str = "trackie.empty-hint";
+#[cfg(feature = "observe")]
+pub const ADD_NUMBER: &str = "trackie.add.number";
+#[cfg(feature = "observe")]
+pub const ADD_FAULT: &str = "trackie.add.fault";
+#[cfg(feature = "observe")]
+pub const GUIDE: &str = "trackie.guide";
 
 pub fn pin(id: i64) -> String {
     format!("trackie.pin/{id}")

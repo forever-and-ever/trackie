@@ -1,10 +1,11 @@
 # Trackie
 
-Run `trackie-add <number>` to follow a parcel. Trackie identifies the carrier
-locally, sends the number to PackageRadar, and saves the parcel and its scan
-history. Open `trackie` to see the route. Select a marker to read the scans,
-open the carrier's tracking page, or remove the parcel. Parcels without a
-resolved location remain available from the map's upper-right control.
+Open `trackie` and press **A** to add a parcel or **?** for shortcuts.
+`trackie-add <number>` adds a parcel from the command line. Trackie identifies
+the carrier locally, sends the number to PackageRadar, and saves the parcel
+and its scan history. Select a marker to read the scans, open the carrier's
+tracking page, or remove the parcel. Parcels without a resolved location
+remain available from the map's upper-right control.
 
 While Trackie is running, it checks undelivered parcels at intervals of at
 least four hours. A refusal pauses all tracking requests for 24 hours.
