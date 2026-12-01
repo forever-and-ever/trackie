@@ -161,7 +161,7 @@ impl NativeApp for Tracker {
             && self.selected.is_none()
             && self.entry.is_none()
             && let Some(CommandDispatch::Invoke(Edict::AddParcel)) =
-                commands::canon().route(ui.ctx(), &[], |_| CommandStatus::Enabled)
+                commands::canon().route(ui.ctx(), commands::CONTEXTS, |_| CommandStatus::Enabled)
         {
             self.entry = Some(Entry::open());
         }
@@ -227,8 +227,8 @@ impl NativeApp for Tracker {
         self.guide.show(
             ui.ctx(),
             commands::canon(),
-            &[],
-            |()| "MAP",
+            commands::CONTEXTS,
+            commands::Context::label,
             |_| status,
             groups,
         );

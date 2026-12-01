@@ -12,15 +12,30 @@ pub enum Edict {
     AddParcel,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Context {
+    Parcels,
+}
+
+impl Context {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Parcels => "PARCELS",
+        }
+    }
+}
+
+pub const CONTEXTS: &[Context] = &[Context::Parcels];
+
 const ADD: [Shortcut; 1] = [Shortcut::new(
     ShortcutModifiers::NONE,
     ShortcutKey::Character('A'),
 )];
-const EDICTS: [CommandSpec<Edict, ()>; 1] = [CommandSpec::new(
+const EDICTS: [CommandSpec<Edict, Context>; 1] = [CommandSpec::new(
     Edict::AddParcel,
     "parcel.add",
     "Add parcel",
-    CommandScope::Global,
+    CommandScope::Context(Context::Parcels),
 )
 .with_detail("Track a parcel by its tracking number.")
 .with_default_shortcuts(&ADD)];
@@ -67,8 +82,8 @@ pub const MAP_GUIDE: GuideGroup = GuideGroup::new("MAP", MAP);
 pub const PARCEL_GUIDE: GuideGroup = GuideGroup::new("PARCEL DETAILS", PARCEL);
 pub const ENTRY_GUIDE: GuideGroup = GuideGroup::new("ADD PARCEL", ENTRY);
 
-pub fn canon() -> &'static CommandCanon<Edict, ()> {
-    static CANON: OnceLock<CommandCanon<Edict, ()>> = OnceLock::new();
+pub fn canon() -> &'static CommandCanon<Edict, Context> {
+    static CANON: OnceLock<CommandCanon<Edict, Context>> = OnceLock::new();
     CANON.get_or_init(|| CommandCanon::new(&EDICTS))
 }
 

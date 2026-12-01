@@ -97,7 +97,10 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     let session = testbed.x11_session(&restart, WindowQuery::title_exact(PRODUCT_NAME), BOOT)?;
     session.focus()?;
     let mut probe: Probe<Observation> = restart.witness()?.typed();
-    let second_pin = probe.wait_anchor(&restart, &pin(second_id), BOOT)?;
+    let second_target = pin(second_id);
+    probe.wait_anchor(&restart, &second_target, BOOT)?;
+    // The first presented witness can reach us before X11 shows its pixels.
+    let second_pin = settled_anchor(&mut probe, &restart, &second_target)?;
     require_pin_pixels(&session.capture()?, PixelRegion::anchor(&second_pin))?;
     let (x, y) = second_pin.center();
     let _ = session.click(x, y, Button::Primary)?;
