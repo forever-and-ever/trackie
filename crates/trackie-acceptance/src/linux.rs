@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
-use egui_tester::{AppCommand, Button, Key, PixelRegion, Probe, Testbed, WindowQuery, X11Session};
+use egui_tester::{
+    AppCommand, Application, Button, Key, PixelRegion, Probe, Testbed, WindowQuery, X11Session,
+};
 use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
 use trackie_contract::{
@@ -21,6 +23,7 @@ const DATA: &str = "xdg/data/trackie";
 const STORE: &str = "xdg/data/trackie/parcels.sqlite3";
 const WAIT: Duration = Duration::from_secs(12);
 const BOOT: Duration = Duration::from_secs(35);
+const RIVAL: &str = "Trackie focus fixture";
 
 pub fn run() -> Result<()> {
     let mut args = args_os().skip(1);
@@ -63,7 +66,7 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
         frame.state.pins == 1
     })?;
     let first_id = assert_book(testbed, &[FIRST])?[0];
-    let first_pin = probe.wait_anchor(&app, &pin(first_id), WAIT)?;
+    let first_pin = settled_anchor(&mut probe, &app, &pin(first_id))?;
     require_pin_pixels(&session.capture()?, PixelRegion::anchor(&first_pin))?;
 
     register_fixture(testbed, SECOND)?;
@@ -71,7 +74,7 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
         frame.state.pins == 2
     })?;
     let second_id = assert_book(testbed, &[FIRST, SECOND])?[1];
-    let second_pin = probe.wait_anchor(&app, &pin(second_id), WAIT)?;
+    let second_pin = settled_anchor(&mut probe, &app, &pin(second_id))?;
     let canvas = session.capture()?;
     require_pin_pixels(&canvas, PixelRegion::anchor(&second_pin))?;
     let (x, y) = second_pin.center();
@@ -92,6 +95,7 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     ensure!(exit.success(), "Trackie did not close normally: {exit:#?}");
     app.terminate()?;
 
+    let tray_manager = launch_tray(testbed)?;
     let restart =
         testbed.launch(AppCommand::new(binary).witness("probes/trackie-restart.jsonl"))?;
     let session = testbed.x11_session(&restart, WindowQuery::title_exact(PRODUCT_NAME), BOOT)?;
@@ -111,13 +115,142 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
         frame.state.parcels == 1 && !frame.state.popup
     })?;
     assert_book(testbed, &[FIRST])?;
+    verify_activation(
+        testbed, binary, &restart, &session, &mut probe, first_id, artifacts,
+    )?;
     restart.terminate()?;
+    tray_manager.terminate()?;
     Ok(())
+}
+
+fn launch_tray(testbed: &Testbed) -> Result<Application<'_>> {
+    testbed.write_private(
+        "tray.i3",
+        b"font pango:monospace 8\n\
+          focus_follows_mouse no\n\
+          bar {\n\
+              tray_output screen\n\
+          }\n",
+    )?;
+    let manager = testbed.launch(AppCommand::new("/usr/bin/i3").args(["-c", "/test/tray.i3"]))?;
+    let x11 = testbed.x11()?;
+    manager.wait_until(WAIT, "i3bar to claim the tray", || {
+        Ok(x11.find_window("i3bar")?.is_some())
+    })?;
+    Ok(manager)
+}
+
+fn verify_activation(
+    testbed: &Testbed,
+    binary: &Path,
+    app: &Application<'_>,
+    session: &X11Session<'_, '_>,
+    probe: &mut Probe<Observation>,
+    parcel: i64,
+    artifacts: Option<&Path>,
+) -> Result<()> {
+    let x11 = testbed.x11()?;
+    let trackie = WindowQuery::title_exact(PRODUCT_NAME);
+    let primary = session.window();
+    x11.wait_window_query(app, WindowQuery::title_exact("Trackie tray"), WAIT)?;
+
+    let rival = testbed.launch(AppCommand::new("/usr/bin/xmessage").args([
+        "-title",
+        RIVAL,
+        "Other window",
+    ]))?;
+    let other = x11.wait_window_query(&rival, WindowQuery::title_exact(RIVAL), WAIT)?;
+    x11.focus(&other)?;
+    relaunch(testbed, binary, "visible")?;
+    app.wait_until(WAIT, "Trackie to regain native focus", || {
+        Ok(active_window(testbed)? == primary.id())
+    })?;
+    ensure!(
+        x11.find_windows(&trackie)? == [primary.clone()],
+        "the visible relaunch did not leave exactly the original Trackie window"
+    );
+    rival.terminate()?;
+
+    let _ = session.close()?;
+    app.wait_until(WAIT, "Trackie to conceal to the tray", || {
+        Ok(x11.find_windows(&trackie)?.is_empty())
+    })?;
+
+    // The fixture parcel already has fresh history, so the real CLI needs no network.
+    let cli = testbed.launch(AppCommand::new(binary.with_file_name("trackie-add")).arg(FIRST))?;
+    let exit = cli.wait(WAIT)?;
+    ensure!(
+        exit.success(),
+        "trackie-add failed while the GUI ran: {exit:#?}"
+    );
+    cli.terminate()?;
+    assert_book(testbed, &[FIRST])?;
+    ensure!(
+        x11.find_windows(&trackie)?.is_empty(),
+        "trackie-add unexpectedly revealed the window"
+    );
+
+    probe.read()?;
+    relaunch(testbed, binary, "concealed")?;
+    x11.wait_window_query(app, trackie.clone(), WAIT)?;
+    ensure!(
+        x11.find_windows(&trackie)? == [primary.clone()],
+        "relaunch did not restore exactly the original window from the tray"
+    );
+    probe.wait_fresh(app, WAIT)?;
+    let marker = settled_anchor(probe, app, &pin(parcel))?;
+    let restored = session.capture()?;
+    require_pin_pixels(&restored, PixelRegion::anchor(&marker))?;
+    if let Some(artifacts) = artifacts {
+        restored.save_png(artifacts.join("relaunch-restored.png"))?;
+    }
+    Ok(())
+}
+
+fn relaunch(testbed: &Testbed, binary: &Path, stage: &str) -> Result<()> {
+    let secondary = testbed.launch(
+        AppCommand::new(binary).witness(format!("probes/trackie-relaunch-{stage}.jsonl")),
+    )?;
+    let exit = secondary.wait(WAIT)?;
+    ensure!(
+        exit.success() && exit.stdout.is_empty() && exit.stderr.is_empty(),
+        "{stage} relaunch did not exit quietly: {exit:#?}"
+    );
+    let witness = secondary
+        .witness_path()
+        .context("relaunch witness not configured")?;
+    ensure!(
+        !witness.try_exists()?,
+        "{stage} relaunch opened a rival witness"
+    );
+    secondary.terminate()?;
+    Ok(())
+}
+
+fn active_window(testbed: &Testbed) -> egui_tester::Result<u32> {
+    let xprop =
+        testbed.launch(AppCommand::new("/usr/bin/xprop").args(["-root", "_NET_ACTIVE_WINDOW"]))?;
+    let exit = xprop.wait(WAIT)?;
+    xprop.terminate()?;
+    let id = exit
+        .stdout
+        .split_whitespace()
+        .next_back()
+        .and_then(|word| word.strip_prefix("0x"));
+    if exit.success()
+        && let Some(id) = id
+        && let Ok(id) = u32::from_str_radix(id, 16)
+    {
+        return Ok(id);
+    }
+    Err(egui_tester::Error::Verdict {
+        detail: format!("could not read the active X11 window: {exit:#?}"),
+    })
 }
 
 fn verify_commands(
     testbed: &Testbed,
-    app: &egui_tester::Application<'_>,
+    app: &Application<'_>,
     session: &X11Session<'_, '_>,
     probe: &mut Probe<Observation>,
     artifacts: Option<&Path>,
@@ -173,7 +306,7 @@ fn require_label_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Resu
 
 fn settled_anchor(
     probe: &mut Probe<Observation>,
-    app: &egui_tester::Application<'_>,
+    app: &Application<'_>,
     target: &str,
 ) -> Result<egui_tester::Anchor> {
     let presented = probe.wait_stable(app, WAIT, Duration::from_millis(150), target, |frame| {

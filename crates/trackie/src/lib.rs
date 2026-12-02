@@ -146,6 +146,7 @@ impl Tracker {
 }
 
 impl NativeApp for Tracker {
+    const SINGLE_INSTANCE: bool = true;
     const PRODUCT: ProductIdentity = PRODUCT;
     const RELEASE: &'static str = env!("CARGO_PKG_VERSION");
     const WINDOW: WindowSpec = WindowSpec::new(PRODUCT_NAME, [1_200.0, 800.0]);
