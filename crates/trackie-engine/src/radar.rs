@@ -163,20 +163,16 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
         });
     }
 
-    if let Some(latest) = scans.first() {
+    if !scans.is_empty() {
         if !address.starts_with("https://packageradar.com/courier/") {
             return Err(anyhow::anyhow!("unexpected PackageRadar tracking URL").into());
         }
-        let status = document
-            .select(&SELECTORS.status)
-            .next()
-            .map_or_else(|| latest.description.clone(), text);
         let detail = document.select(&SELECTORS.detail).next().map(text);
         scans.reverse();
         return Ok(Page::Tracked(History {
             source: NAME.to_owned(),
             source_url: address.to_owned(),
-            status,
+            status: checkpoint_status(&scans).to_owned(),
             detail,
             delivered,
             scans,
@@ -198,6 +194,26 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
         .map_or(Page::Empty, Page::Queued))
 }
 
+pub(super) fn restore_checkpoint_status(mut history: History) -> History {
+    if history.source == NAME {
+        // Older books stored banner copy, including subscription prompts.
+        let status = checkpoint_status(&history.scans);
+        if status != history.status {
+            status.clone_into(&mut history.status);
+        }
+    }
+    history
+}
+
+fn checkpoint_status(scans: &[Scan]) -> &str {
+    scans
+        .iter()
+        .rev()
+        .map(|scan| scan.description.as_str())
+        .find(|description| !description.is_empty())
+        .unwrap_or_default()
+}
+
 fn text(element: ElementRef<'_>) -> String {
     element
         .text()
@@ -213,7 +229,6 @@ struct Selectors {
     time: Selector,
     place: Selector,
     delivery: Selector,
-    status: Selector,
     detail: Selector,
     challenge: Selector,
     id: Selector,
@@ -231,7 +246,6 @@ static SELECTORS: LazyLock<Selectors> = LazyLock::new(|| {
         time: selector("time[datetime]"),
         place: selector("em.text-muted"),
         delivery: selector("i.icon.delivered"),
-        status: selector(".status .alert .title"),
         detail: selector(".status .additional-info"),
         challenge: selector(".g-recaptcha, #challenge-form, input[name=captcha]"),
         id: selector(".page-track[data-tid]"),
@@ -253,7 +267,8 @@ mod tests {
             panic!("expected tracked UPS parcel");
         };
         assert!(history.delivered);
-        assert_eq!(history.status, "The package was delivered on Dec 5, 2025.");
+        // The banner can contain subscription copy; only a checkpoint is a status.
+        assert_eq!(history.status, "Package delivered");
         assert_eq!(history.scans.len(), 2);
         assert_eq!(history.scans[0].when.to_string(), "2025-12-05T10:20:00");
         assert_eq!(

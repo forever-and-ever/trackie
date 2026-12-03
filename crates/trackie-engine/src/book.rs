@@ -8,7 +8,9 @@ use anyhow::{Context as _, Result, bail};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use crate::{Carrier, Failure, History, Parcel, Sources, TrackingNumber};
+use crate::{
+    Carrier, Failure, History, Parcel, Sources, TrackingNumber, radar::restore_checkpoint_status,
+};
 
 const INTERVAL: i64 = 4 * 60 * 60;
 const BACKOFF: i64 = 24 * 60 * 60;
@@ -69,7 +71,8 @@ impl Book {
                 history: history
                     .as_deref()
                     .map(serde_json::from_str::<History>)
-                    .transpose()?,
+                    .transpose()?
+                    .map(restore_checkpoint_status),
                 fault: row.get(4)?,
             });
         }
