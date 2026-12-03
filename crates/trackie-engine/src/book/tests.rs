@@ -75,7 +75,7 @@ fn delivered(status: &str) -> History {
         scans: WHENS
             .iter()
             .map(|when| Scan {
-                when: When::try_from((*when).to_owned()).expect("fixture time"),
+                when: Some(When::try_from((*when).to_owned()).expect("fixture time")),
                 description: String::new(),
                 place: None,
             })
@@ -137,7 +137,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
         history
             .scans
             .iter()
-            .map(|scan| scan.when)
+            .filter_map(|scan| scan.when)
             .collect::<Vec<_>>(),
         [
             When::Day("2025-12-04".parse().expect("day")),

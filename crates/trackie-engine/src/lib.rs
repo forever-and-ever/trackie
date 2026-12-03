@@ -120,7 +120,8 @@ impl TryFrom<String> for When {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Scan {
-    pub when: When,
+    /// Absent where the carrier dates no such row, as UPS may leave its label's.
+    pub when: Option<When>,
     pub description: String,
     pub place: Option<String>,
 }

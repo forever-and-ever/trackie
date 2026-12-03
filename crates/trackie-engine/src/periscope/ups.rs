@@ -60,6 +60,8 @@ struct Details {
     /// The scheduled delivery day, `YYYYMMDD`.
     sdd: Option<String>,
     package_status_time: Option<String>,
+    /// The estimate as a template: placeholders, then any words UPS spells out itself.
+    sdd_msg: Option<String>,
     ship_from_address: Option<Address>,
     ship_to_address: Option<Address>,
     shipment_progress_activities: Option<Vec<Activity>>,
@@ -85,7 +87,7 @@ impl Address {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Activity {
-    date: String,
+    date: Option<String>,
     time: Option<String>,
     location: Option<String>,
     activity_scan: Option<String>,
@@ -106,6 +108,7 @@ fn decode(body: &str, address: String) -> Result<History, Failure> {
         is_delivered,
         sdd,
         package_status_time,
+        sdd_msg,
         ship_from_address,
         ship_to_address,
         shipment_progress_activities,
@@ -127,14 +130,18 @@ fn decode(body: &str, address: String) -> Result<History, Failure> {
                 location,
                 activity_scan,
             } = activity;
-            let day = Date::strptime("%m/%d/%Y", &date)?;
-            let when = match said(time) {
-                // UPS writes "7:40 P.M.".
-                Some(time) => When::Moment(
-                    day.to_datetime(Time::strptime("%I:%M %p", time.replace('.', ""))?),
-                ),
-                None => When::Day(day),
-            };
+            let when = said(date)
+                .map(|date| {
+                    let day = Date::strptime("%m/%d/%Y", &date)?;
+                    Ok::<_, jiff::Error>(match said(time) {
+                        // UPS writes "7:40 P.M.".
+                        Some(time) => When::Moment(
+                            day.to_datetime(Time::strptime("%I:%M %p", time.replace('.', ""))?),
+                        ),
+                        None => When::Day(day),
+                    })
+                })
+                .transpose()?;
             Ok(Scan {
                 when,
                 description: said(activity_scan).unwrap_or_default(),
@@ -152,7 +159,16 @@ fn decode(body: &str, address: String) -> Result<History, Failure> {
         .map(|day| {
             Ok::<_, anyhow::Error>(Expected {
                 day: Date::strptime("%Y%m%d", &day).context("unrecognized UPS delivery day")?,
-                window: said(package_status_time),
+                window: said(package_status_time).and_then(|time| {
+                    // In place of the hours UPS may send a key into its page's phrase book;
+                    // the words then close the estimate's template.
+                    if time.starts_with("cms.") {
+                        let (_, words) = sdd_msg.as_deref()?.rsplit_once("&gt;")?;
+                        said(Some(words.to_owned()))
+                    } else {
+                        Some(time)
+                    }
+                }),
             })
         })
         .transpose()?;
@@ -192,7 +208,7 @@ mod tests {
             .iter()
             .map(|scan| {
                 (
-                    scan.when.to_string(),
+                    scan.when.expect("dated scan").to_string(),
                     scan.description.as_str(),
                     scan.place.as_deref(),
                 )
@@ -217,6 +233,35 @@ mod tests {
                     "Departed from Facility",
                     Some("Longview, TX, United States")
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_an_undated_label_and_an_estimate_given_as_a_page_key() {
+        let history = decode(
+            r#"{"trackDetails": [{
+                "isDelivered": false,
+                "packageStatus": "On the Way",
+                "sdd": "20261207",
+                "packageStatusTime": "cms.stapp.by9pm",
+                "sddMsg": "&lt;&lt;Day&gt;&gt;, &lt;&lt;Month&gt;&gt; &lt;&lt;Date&gt;&gt; by 9:00 P.M.",
+                "shipmentProgressActivities": [
+                    {"date": "11/30/2026", "time": "5:09 P.M.", "location": "Longview, TX, United States", "activityScan": "Arrived at Facility"},
+                    {"date": "", "time": "", "location": "United States", "activityScan": "Shipper created a label, UPS has not received the package yet. "}
+                ]
+            }]}"#,
+            String::new(),
+        )
+        .expect("recorded UPS answer");
+        let expected = history.expected.expect("delivery estimate");
+        assert_eq!(expected.window.as_deref(), Some("by 9:00 P.M."));
+        let whens: Vec<_> = history.scans.iter().map(|scan| scan.when).collect();
+        assert_eq!(
+            whens,
+            [
+                None,
+                Some(When::Moment("2026-11-30T17:09:00".parse().expect("time")))
             ]
         );
     }

@@ -183,13 +183,12 @@ impl Book {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let mut fault = None;
+        let mut faults: Vec<(&str, Failure)> = Vec::new();
         for (provider, source) in sources.serving(carrier) {
             if pauses.contains_key(source) {
                 continue;
             }
-            // The parcel keeps the last source's word; an earlier failure is only logged.
-            let superseded = match provider.lookup(number, carrier) {
+            match provider.lookup(number, carrier) {
                 Ok(history) => {
                     self.0.execute(
                         "UPDATE parcel SET history = ?2, fault = NULL, next_check = ?3 WHERE id = ?1",
@@ -199,7 +198,12 @@ impl Book {
                             (!history.delivered).then_some(Timestamp::now().as_second() + INTERVAL)
                         ],
                     )?;
-                    fault.take()
+                    // The parcel keeps the answering source's word; earlier failures are only
+                    // logged.
+                    for (source, fault) in faults {
+                        eprintln!("{source}: {fault:#}");
+                    }
+                    return Ok(true);
                 }
                 Err(error) => {
                     if matches!(error, Failure::Refused(_)) {
@@ -211,14 +215,8 @@ impl Book {
                         )?;
                         pauses.insert(source.to_owned(), until);
                     }
-                    fault.replace((source, error))
+                    faults.push((source, error));
                 }
-            };
-            if let Some((source, superseded)) = superseded {
-                eprintln!("{source}: {superseded:#}");
-            }
-            if fault.is_none() {
-                return Ok(true);
             }
         }
         // A parcel whose every source is paused sleeps until the first of them resumes.
@@ -227,26 +225,31 @@ impl Book {
             .map(|(_, source)| pauses.get(source).copied())
             .collect::<Option<Vec<_>>>()
             .and_then(|pauses| pauses.into_iter().min());
-        let transaction = self.0.transaction()?;
         if let Some(resume) = resume {
-            transaction.execute(
+            self.0.execute(
                 "UPDATE parcel SET next_check = MAX(next_check, ?2) WHERE id = ?1",
                 params![id, resume],
             )?;
         }
-        if let Some((_, fault)) = &fault {
-            transaction.execute(
-                "UPDATE parcel SET fault = ?2 WHERE id = ?1",
-                params![id, fault.to_string()],
-            )?;
+        if faults.is_empty() {
+            return Ok(false);
         }
-        transaction.commit()?;
-        match fault {
-            Some((_, fault)) => {
-                Err(fault).context("parcel saved, but tracking could not be updated")
-            }
-            None => Ok(false),
-        }
+        // Every source that failed is named: the last one alone can hide the carrier's own.
+        let told = |fault: fn(&Failure) -> String| {
+            faults
+                .iter()
+                .map(|(_, failure)| fault(failure))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        self.0.execute(
+            "UPDATE parcel SET fault = ?2 WHERE id = ?1",
+            params![id, told(Failure::to_string)],
+        )?;
+        bail!(
+            "parcel saved, but tracking could not be updated: {}",
+            told(|failure| format!("{failure:#}"))
+        );
     }
 }
 

@@ -157,7 +157,7 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
             delivered = row.select(&SELECTORS.delivery).next().is_some();
         }
         scans.push(Scan {
-            when: When::Moment(when),
+            when: Some(When::Moment(when)),
             description: text(summary),
             place: row
                 .select(&SELECTORS.place)
@@ -277,12 +277,18 @@ mod tests {
         // The banner can contain subscription copy; only a checkpoint is a status.
         assert_eq!(history.status, "Package delivered");
         assert_eq!(history.scans.len(), 2);
-        assert_eq!(history.scans[0].when.to_string(), "2025-12-05T10:20:00");
+        assert_eq!(
+            history.scans[0].when.expect("dated scan").to_string(),
+            "2025-12-05T10:20:00"
+        );
         assert_eq!(
             history.scans[0].place.as_deref(),
             Some("Longview, TX, United States")
         );
         assert_eq!(history.scans[1].description, "Package delivered");
-        assert_eq!(history.scans[1].when.to_string(), "2025-12-05T10:29:00");
+        assert_eq!(
+            history.scans[1].when.expect("dated scan").to_string(),
+            "2025-12-05T10:29:00"
+        );
     }
 }

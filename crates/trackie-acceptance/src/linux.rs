@@ -582,7 +582,7 @@ fn history(
     };
     let event = |when: &str, description: &str, place: &str| -> Result<Scan> {
         Ok(Scan {
-            when: When::Moment(when.parse()?),
+            when: Some(When::Moment(when.parse()?)),
             description: description.to_owned(),
             place: Some(place.to_owned()),
         })

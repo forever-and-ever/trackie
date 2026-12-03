@@ -108,10 +108,14 @@ fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>
                     if let Some(place) = &scan.place {
                         ui.label(place);
                     }
-                    ui.monospace(match scan.when {
-                        When::Moment(moment) => moment.strftime("%Y-%m-%d %H:%M:%S").to_string(),
-                        When::Day(day) => day.to_string(),
-                    });
+                    if let Some(when) = scan.when {
+                        ui.monospace(match when {
+                            When::Moment(moment) => {
+                                moment.strftime("%Y-%m-%d %H:%M:%S").to_string()
+                            }
+                            When::Day(day) => day.to_string(),
+                        });
+                    }
                 }
             });
     } else if parcel.fault.is_none() {

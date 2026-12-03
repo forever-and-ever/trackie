@@ -59,7 +59,7 @@ fn decode(page: &str, address: String) -> Result<History, Failure> {
             status = headline;
         }
         scans.push(Scan {
-            when: moment(&date)?,
+            when: Some(moment(&date)?),
             description,
             place: part(&SELECTORS.place),
         });
@@ -139,7 +139,10 @@ mod tests {
         };
         assert_eq!(scan.description, "Shipping Label Created");
         assert_eq!(scan.place.as_deref(), Some("LONGVIEW, TX 75601"));
-        assert_eq!(scan.when.to_string(), "2026-12-02T05:55:00");
+        assert_eq!(
+            scan.when.expect("dated scan").to_string(),
+            "2026-12-02T05:55:00"
+        );
         assert_eq!(
             moment("December 3, 2026").expect("dated step").to_string(),
             "2026-12-03"
