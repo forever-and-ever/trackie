@@ -41,6 +41,11 @@ const EDICTS: [CommandSpec<Edict, Context>; 1] = [CommandSpec::new(
 .with_default_shortcuts(&ADD)];
 
 const MAP: &[GuideGesture] = &[
+    GuideGesture::new(
+        "Read the trail",
+        "Dots mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
+        &[],
+    ),
     GuideGesture::new("Pan map", "Drag the map to move it.", &[]),
     GuideGesture::new("Zoom map", "Scroll over the map to zoom.", &[]),
     GuideGesture::new("Zoom map", "Pinch to zoom around your fingers.", &[]).cued("PINCH"),

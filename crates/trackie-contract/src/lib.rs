@@ -21,6 +21,16 @@ pub fn pin(id: i64) -> String {
 }
 
 #[cfg(feature = "observe")]
+pub fn first_stop(id: i64) -> String {
+    format!("trackie.first-stop/{id}")
+}
+
+#[cfg(feature = "observe")]
+pub fn destination(id: i64) -> String {
+    format!("trackie.destination/{id}")
+}
+
+#[cfg(feature = "observe")]
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct Observation {
     pub parcels: usize,

@@ -1,18 +1,20 @@
+use std::time::{Duration, Instant};
+
 use brass_poolrooms::chrome::{self, ForgePin, MechanismSize};
 use egui::{Area, Color32, Frame as Card, Id, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
-use eternalist_apps::LivingWait;
-use eternalist_cartography::ArchiveState;
-use eternalist_cartography::{Basemap, Camera, Envelope, Frame, ScaleBar, ScaleStyle, Zoom};
-use std::time::Instant;
+use eternalist_apps::{Capabilities, LivingWait};
+use eternalist_cartography::{
+    ArchiveState, Basemap, Camera, Envelope, Frame, ScaleBar, ScaleStyle, Zoom,
+};
 
-use crate::{bookkeeper::Tracked, detail::Selection};
+use crate::{bookkeeper::Tracked, detail::Selection, trace::INK};
 
 pub const ENVELOPE: Envelope = match Envelope::new(1.0, 14.85) {
     Some(envelope) => envelope,
     None => panic!("invalid Trackie zoom range"),
 };
 
-const TRACE: Color32 = Color32::from_rgb(147, 57, 41);
+const DRIFT_TICK: Duration = Duration::from_millis(125);
 
 pub struct Canvas {
     map: Basemap,
@@ -65,7 +67,7 @@ impl Canvas {
         notice: Option<&str>,
     ) -> Presentation {
         let rect = ui.max_rect();
-        let response = ui.interact(rect, Id::new("trackie-map"), Sense::drag());
+        let response = ui.interact(rect, Id::new("trackie-map"), Sense::CLICK | Sense::DRAG);
         let envelope = ENVELOPE.vertical_span(rect.height(), 1.0);
         if let Some(prior) = self.prior_rect.replace(rect) {
             self.camera = self.camera.preserve_visible_extent(prior, rect, envelope);
@@ -76,17 +78,21 @@ impl Canvas {
                 envelope.clamp(Zoom::new(8.0).unwrap_or(envelope.max())),
             );
             self.camera = Camera::fit(
-                tracks
-                    .iter()
-                    .flat_map(|track| track.trace.scans.iter().copied()),
+                tracks.iter().flat_map(|track| track.trace.positions()),
                 rect,
                 fit_envelope,
             );
             self.refit = false;
         }
 
-        if response.dragged() {
-            self.camera = self.camera.pan(response.drag_delta());
+        // The first drag pass can also contain motion from before the press.
+        let pan = if response.drag_started() {
+            response.total_drag_delta().unwrap_or_default()
+        } else {
+            response.drag_delta()
+        };
+        if pan != egui::Vec2::ZERO {
+            self.camera = self.camera.pan(pan);
             self.follow = false;
         }
         if let Some(pointer) = response.hover_pos() {
@@ -113,13 +119,30 @@ impl Canvas {
         self.map.paint_paper(&painter, frame);
         self.map.paint_fills(&painter, frame);
         self.map.paint_strokes(&painter, frame);
+        let time = ui
+            .input(|input| input.focused.then_some(input.time))
+            .filter(|_| Capabilities::of(ui.ctx()).power_unconstrained);
+        let mut inbound_visible = false;
         for track in tracks {
-            track.trace.paint(
-                &painter,
-                frame,
-                Stroke::new(4.5, Color32::from_white_alpha(220)),
-            );
-            track.trace.paint(&painter, frame, Stroke::new(2.2, TRACE));
+            inbound_visible |= track
+                .trace
+                .paint_inbound(&painter, frame, time.unwrap_or_default());
+        }
+        if inbound_visible && time.is_some() {
+            ui.ctx().request_repaint_after(DRIFT_TICK);
+        }
+        for stroke in [
+            Stroke::new(4.5, Color32::from_white_alpha(220)),
+            Stroke::new(2.2, INK),
+        ] {
+            for track in tracks {
+                track.trace.paint_arcs(&painter, frame, stroke);
+            }
+        }
+        for track in tracks {
+            track.trace.paint_stops(&painter, frame);
+            #[cfg(feature = "egui-test")]
+            record_track_marks(ui, frame, track);
         }
         self.map.paint_lettering(&painter, frame);
         self.scale.paint(&painter, frame, ScaleStyle::Outlined);
@@ -147,7 +170,7 @@ impl Canvas {
     ) -> Option<Selection> {
         let unknown: Vec<_> = tracks
             .iter()
-            .filter(|track| track.trace.scans.is_empty())
+            .filter(|track| track.trace.stops().is_empty())
             .map(|track| track.parcel.id)
             .collect();
         let can_refit = !self.follow && tracks.len() > unknown.len();
@@ -179,10 +202,33 @@ impl Canvas {
     }
 }
 
+#[cfg(feature = "egui-test")]
+fn record_track_marks(ui: &Ui, frame: Frame, track: &Tracked) {
+    let id = track.parcel.id;
+    let stops = track.trace.stops();
+    let first_stop = stops
+        .split_last()
+        .and_then(|(_, past)| past.first().copied());
+    for (world, target) in [
+        (first_stop, trackie_contract::first_stop(id)),
+        (track.trace.destination(), trackie_contract::destination(id)),
+    ] {
+        if let Some(at) = world.map(|world| frame.screen_at(world))
+            && frame.rect.contains(at)
+        {
+            eternalist_apps::witness::rect(
+                ui.ctx(),
+                target,
+                Rect::from_center_size(at, vec2(12.0, 12.0)),
+            );
+        }
+    }
+}
+
 fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
     let mut grouped: Vec<Pin> = Vec::new();
     for (index, track) in tracks.iter().enumerate() {
-        let Some(&world) = track.trace.scans.last() else {
+        let Some(&world) = track.trace.stops().last() else {
             continue;
         };
         let at = frame.screen_at(world);
@@ -218,7 +264,7 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
                 egui::Align2::CENTER_CENTER,
                 nearby.len().to_string(),
                 egui::FontId::proportional(12.0),
-                TRACE,
+                INK,
             );
         }
         #[cfg(feature = "egui-test")]

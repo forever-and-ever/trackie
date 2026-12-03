@@ -4,6 +4,8 @@ use std::fs::write;
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use trackie_contract::destination;
+use trackie_contract::first_stop;
 
 use anyhow::{Context as _, Result, ensure};
 use egui_tester::{
@@ -79,13 +81,19 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     let second_pin = settled_anchor(&mut probe, &app, &pin(second_id))?;
     let canvas = session.capture()?;
     require_pin_pixels(&canvas, PixelRegion::anchor(&second_pin))?;
+    let departed = settled_anchor(&mut probe, &app, &first_stop(second_id))?;
+    let arrival = settled_anchor(&mut probe, &app, &destination(second_id))?;
+    let drifted = verify_trail(&session, &canvas, &second_pin, &departed, &arrival)?;
+    if let Some(artifacts) = artifacts {
+        canvas.save_png(artifacts.join("parcels.png"))?;
+        drifted.save_png(artifacts.join("parcels-drift.png"))?;
+    }
     let (x, y) = second_pin.center();
     let _ = session.click(x, y, Button::Primary)?;
     let title = settled_anchor(&mut probe, &app, POPUP)?;
     let popup =
         session.wait_changed_region(&canvas, PixelRegion::anchor(&title), 0.25, 22, WAIT)?;
     if let Some(artifacts) = artifacts {
-        canvas.save_png(artifacts.join("parcels.png"))?;
         popup.save_png(artifacts.join("parcel-details.png"))?;
     }
     let _ = session.key(Key::Escape)?;
@@ -367,6 +375,49 @@ fn require_pin_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Result
     Ok(())
 }
 
+fn verify_trail(
+    session: &X11Session<'_, '_>,
+    canvas: &egui_tester::Frame,
+    pin: &egui_tester::Anchor,
+    stop: &egui_tester::Anchor,
+    arrival: &egui_tester::Anchor,
+) -> Result<egui_tester::Frame> {
+    let ink = |frame: &egui_tester::Frame, region, contrast| -> Result<usize> {
+        Ok(frame
+            .crop(region)?
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|rgb| rgb[0].saturating_sub(rgb[1]) >= contrast)
+            .count())
+    };
+    ensure!(
+        ink(canvas, PixelRegion::anchor(stop), 55)? >= 28,
+        "no dot at the past stop"
+    );
+    ensure!(
+        ink(canvas, PixelRegion::anchor(arrival), 16)? >= 9,
+        "no mark at the destination"
+    );
+
+    let (x, y) = arrival.center();
+    let (pin_x, pin_y) = pin.center();
+    let mid_x = i32::midpoint(i32::from(x), i32::from(pin_x));
+    let mid_y = i32::midpoint(i32::from(y), i32::from(pin_y));
+    let route = PixelRegion::new(mid_x - 20, mid_y - 10, mid_x + 20, mid_y + 24);
+    ensure!(
+        ink(canvas, route, 16)? >= 10,
+        "no ink between the parcel and its destination"
+    );
+    let drifted = session.wait_changed_region(canvas, route, 0.008, 18, WAIT)?;
+    ensure!(
+        ink(&drifted, route, 16)? >= 10,
+        "the inbound line disappeared instead of drifting"
+    );
+    Ok(drifted)
+}
+
 fn seed_geography(testbed: &Testbed) -> Result<()> {
     let mut map = Cursor::new(Vec::new());
     let mut writer = PmTilesWriter::new(TileType::Mvt)
@@ -402,7 +453,14 @@ fn seed_geography(testbed: &Testbed) -> Result<()> {
 
     let mut places = ZipWriter::new(Cursor::new(Vec::new()));
     places.start_file("cities500.txt", SimpleFileOptions::default())?;
-    places.write_all(b"1\tLongview\tLongview\t\t32.5007\t-94.7405\tP\tPPLA2\tUS\t\tTX\n2\tHouston\tHouston\t\t29.7633\t-95.3633\tP\tPPLA2\tUS\t\tTX\n3\tShreveport\tShreveport\t\t32.5252\t-93.7502\tP\tPPLA2\tUS\t\tLA\n")?;
+    places.write_all(
+        b"\
+        1\tLongview\tLongview\t\t32.5007\t-94.7405\tP\tPPLA2\tUS\t\tTX\n\
+        2\tHouston\tHouston\t\t29.7633\t-95.3633\tP\tPPLA2\tUS\t\tTX\n\
+        3\tShreveport\tShreveport\t\t32.5252\t-93.7502\tP\tPPLA2\tUS\t\tLA\n\
+        4\tLufkin\tLufkin\t\t31.3382\t-94.7291\tP\tPPLA2\tUS\t\tTX\n\
+        5\tMonroe\tMonroe\t\t32.5093\t-92.1193\tP\tPPLA2\tUS\t\tLA\n",
+    )?;
     testbed.create_private_dir("xdg/cache/trackie")?;
     testbed.write_private(
         "xdg/cache/trackie/cities500.zip",
@@ -419,19 +477,35 @@ impl Provider for Fixture {
     }
 
     fn lookup(&self, number: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
-        let (from, to) = match number.as_str() {
-            FIRST => ("Houston, TX, United States", "Longview, TX, United States"),
-            SECOND => (
+        let (from, to, destination) = match number.as_str() {
+            FIRST => (
+                "Houston, TX, United States",
                 "Longview, TX, United States",
+                None,
+            ),
+            SECOND => (
+                "Lufkin, TX, United States",
                 "Shreveport, LA, United States",
+                Some("Monroe, LA, United States"),
             ),
             _ => return Err(anyhow::anyhow!("no recorded scans for {number}").into()),
         };
-        Ok(history(number, from, to)?)
+        Ok(history(number, from, to, destination)?)
     }
 }
 
-fn history(number: &TrackingNumber, from: &str, to: &str) -> Result<History> {
+fn history(
+    number: &TrackingNumber,
+    from: &str,
+    to: &str,
+    destination: Option<&str>,
+) -> Result<History> {
+    let delivered = destination.is_none();
+    let latest = if delivered {
+        "Package delivered"
+    } else {
+        "Package in transit"
+    };
     let event = |when: &str, description: &str, place: &str| -> Result<Scan> {
         Ok(Scan {
             when: When::Moment(when.parse()?),
@@ -442,15 +516,15 @@ fn history(number: &TrackingNumber, from: &str, to: &str) -> Result<History> {
     Ok(History {
         source: "PackageRadar".to_owned(),
         source_url: format!("https://packageradar.com/courier/ups/tracking/{number}"),
-        status: "The package was delivered.".to_owned(),
+        status: latest.to_owned(),
         detail: None,
-        delivered: true,
+        delivered,
         expected: None,
         origin: None,
-        destination: None,
+        destination: destination.map(str::to_owned),
         scans: vec![
             event("2025-12-05T08:30:00", "Package in transit", from)?,
-            event("2025-12-05T10:29:00", "Package delivered", to)?,
+            event("2025-12-05T10:29:00", latest, to)?,
         ],
     })
 }

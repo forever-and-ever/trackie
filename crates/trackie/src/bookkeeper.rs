@@ -244,14 +244,18 @@ impl Registry {
         let tracks = parcels
             .into_iter()
             .map(|parcel| {
-                let trace = match &self.places {
-                    Places::Ready(gazetteer) => Trace::from_places(
-                        parcel
-                            .history
+                let trace = match (&self.places, &parcel.history) {
+                    (Places::Ready(gazetteer), Some(history)) => Trace::from_places(
+                        history
+                            .scans
                             .iter()
-                            .flat_map(|history| &history.scans)
                             .filter_map(|scan| scan.place.as_deref())
                             .filter_map(|place| gazetteer.locate(place)),
+                        history
+                            .destination
+                            .as_deref()
+                            .filter(|_| !history.delivered)
+                            .and_then(|place| gazetteer.locate(place)),
                     ),
                     _ => Trace::default(),
                 };
