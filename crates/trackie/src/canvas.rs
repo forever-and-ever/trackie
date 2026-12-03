@@ -304,13 +304,10 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
 fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
     let painter = ui.painter_at(sheet);
     let font = chrome::spatial_font(ui.ctx(), 12.0, egui::FontFamily::Monospace);
-    let [r, g, b] = eternalist_cartography::Intaglio::PAPER;
-    let paper = Color32::from_rgba_unmultiplied(r, g, b, 220);
     let mut occupied: Vec<_> = pins
         .iter()
         .map(|pin| pin.die().grip().expand(1.0))
         .collect();
-    let ink = Color32::from_rgb(35, 31, 26);
     for pin in pins {
         let grip = pin.die().grip();
         if !sheet.intersects(grip) {
@@ -325,7 +322,7 @@ fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
                 font.clone(),
                 Color32::PLACEHOLDER,
             );
-            let size = galley.size() + vec2(4.0, 4.0);
+            let size = galley.size() + vec2(8.0, 4.0);
             if size.x > sheet.width() {
                 continue;
             }
@@ -354,6 +351,11 @@ fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
             };
             occupied.push(rect);
             let mut underline = Stroke::NONE;
+            let ink = if parcel.carrier.tracking_url.is_some() {
+                chrome::HOT
+            } else {
+                chrome::TEXT
+            };
             if let Some(url) = &parcel.carrier.tracking_url {
                 // Claim dragging too, so a slip starting on the link cannot pan the map.
                 let link = ui.interact(
@@ -378,15 +380,8 @@ fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             }
-            let pos = rect.shrink(2.0).min;
-            for offset in [
-                vec2(-1.0, 0.0),
-                vec2(1.0, 0.0),
-                vec2(0.0, -1.0),
-                vec2(0.0, 1.0),
-            ] {
-                painter.galley(pos + offset, galley.clone(), paper);
-            }
+            painter.rect_filled(rect, 0.0, chrome::PAGE);
+            let pos = rect.min + vec2(4.0, 2.0);
             painter.add(egui::epaint::TextShape::new(pos, galley, ink).with_underline(underline));
             #[cfg(feature = "egui-test")]
             eternalist_apps::witness::rect(
