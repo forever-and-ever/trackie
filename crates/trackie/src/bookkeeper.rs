@@ -12,7 +12,7 @@ use eternalist_apps::{
 use notify::{
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _, recommended_watcher,
 };
-use trackie_engine::{Book, Gazetteer, Parcel, Provider, Radar, Sources, TrackingNumber};
+use trackie_engine::{Book, Gazetteer, Parcel, TrackingNumber, with_sources};
 
 use crate::trace::Trace;
 
@@ -58,9 +58,7 @@ impl Bookkeeper {
             .spawn(move || {
                 let outcome =
                     Registry::watch(&data, cache).and_then(|(mut registry, changed, _watch)| {
-                        let radar = Radar::new();
-                        let providers: [&dyn Provider; 1] = [&radar];
-                        let sources = Sources::new(&providers);
+                        with_sources(|sources| {
                         let mut completed: Option<(Sender<Result<()>>, Result<()>)> = None;
                         loop {
                             // Publish before confirming registration so the entry can close
@@ -74,7 +72,7 @@ impl Bookkeeper {
                                 recv(additions) -> message => {
                                     let Ok(Registration { number, reply }) = message else { break };
                                     let outcome = TrackingNumber::parse(&number)
-                                        .and_then(|number| registry.book.add(&number, &sources));
+                                        .and_then(|number| registry.book.add(&number, sources));
                                     completed = Some((reply, outcome));
                                 },
                                 recv(stopped) -> _ => break,
@@ -88,13 +86,14 @@ impl Bookkeeper {
                                 },
                                 recv(timed) -> message => {
                                     if message.is_err() { break }
-                                    if let Err(fault) = registry.book.refresh_one(&sources) {
+                                    if let Err(fault) = registry.book.refresh_one(sources) {
                                         eprintln!("{fault:#}");
                                     }
                                 },
                             }
                         }
                         Ok(())
+                        })
                     });
                 if let Err(error) = outcome {
                     let _ = publish.offer(Err(error));

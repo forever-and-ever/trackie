@@ -5,11 +5,11 @@
 
 use anyhow::{Context as _, Result, ensure};
 use std::env::args;
-use trackie_engine::{Radar, Sources, register};
+use trackie_engine::{register, with_sources};
 
 fn main() -> Result<()> {
     let mut args = args().skip(1);
     let raw = args.next().context("usage: trackie-add <number>")?;
     ensure!(args.next().is_none(), "usage: trackie-add <number>");
-    register(&raw, &Sources::new(&[&Radar::new()]))
+    with_sources(|sources| register(&raw, sources))
 }

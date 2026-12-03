@@ -28,3 +28,6 @@ trackie-contract.workspace = true
 unicode-normalization.workspace = true
 ureq.workspace = true
 zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

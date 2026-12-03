@@ -1,19 +1,24 @@
 mod book;
 mod gazetteer;
+#[cfg(unix)]
+mod periscope;
 mod radar;
 
 use std::fmt::{Display, Formatter};
 
 use anyhow::{Context as _, Result, ensure};
 use directories::ProjectDirs;
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use trackie_contract::PRODUCT_IDENTIFIER;
 
 pub use book::Book;
 pub use gazetteer::{Gazetteer, Place};
-pub use radar::Radar;
+
+#[cfg(unix)]
+use crate::periscope::Periscope;
+use crate::radar::Radar;
 
 pub fn paths() -> Result<ProjectDirs> {
     let (qualifier, suffix) = PRODUCT_IDENTIFIER
@@ -77,11 +82,55 @@ pub struct Carrier {
     pub tracking_url: Option<String>,
 }
 
+/// A time on the carrier's own clock, which names no zone; some scans carry only a day.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum When {
+    Moment(DateTime),
+    Day(Date),
+}
+
+impl Display for When {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Moment(moment) => moment.fmt(f),
+            Self::Day(day) => day.fmt(f),
+        }
+    }
+}
+
+impl From<When> for String {
+    fn from(when: When) -> Self {
+        when.to_string()
+    }
+}
+
+impl TryFrom<String> for When {
+    type Error = jiff::Error;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        // Either parser accepts the other's text; the time separator tells them apart.
+        if text.contains('T') {
+            text.parse().map(Self::Moment)
+        } else {
+            text.parse().map(Self::Day)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Scan {
-    pub when: DateTime,
+    pub when: When,
     pub description: String,
     pub place: Option<String>,
+}
+
+/// The carrier's delivery estimate.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Expected {
+    pub day: Date,
+    /// The hours in the carrier's words, such as "6:00 P.M. - 8:00 P.M.".
+    pub window: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,6 +140,9 @@ pub struct History {
     pub status: String,
     pub detail: Option<String>,
     pub delivered: bool,
+    pub expected: Option<Expected>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
     /// Oldest scan first; the source order breaks ties between local times.
     pub scans: Vec<Scan>,
 }
@@ -115,7 +167,11 @@ pub enum Failure {
 }
 
 pub trait Provider {
-    fn lookup(&self, number: &TrackingNumber) -> Result<History, Failure>;
+    /// Names the party this provider asks about the carrier's parcels, if it serves the
+    /// carrier. A refusal pauses requests to that party alone.
+    fn source(&self, carrier: &Carrier) -> Option<&'static str>;
+
+    fn lookup(&self, number: &TrackingNumber, carrier: &Carrier) -> Result<History, Failure>;
 }
 
 pub struct Sources<'a>(&'a [&'a dyn Provider]);
@@ -125,17 +181,22 @@ impl<'a> Sources<'a> {
         Self(chain)
     }
 
-    fn lookup(&self, number: &TrackingNumber) -> Result<History, Failure> {
-        let mut fault = None;
-        for provider in self.0 {
-            match provider.lookup(number) {
-                answer @ (Ok(_) | Err(Failure::Refused(_))) => return answer,
-                Err(error) => fault = fault.or(Some(error)),
-            }
-        }
-        Err(fault
-            .unwrap_or_else(|| Failure::Other(anyhow::anyhow!("no tracking source configured"))))
+    /// The providers serving the carrier, in order, each with the source it asks.
+    fn serving(&self, carrier: &Carrier) -> impl Iterator<Item = (&'a dyn Provider, &'static str)> {
+        self.0
+            .iter()
+            .filter_map(move |provider| Some((*provider, provider.source(carrier)?)))
     }
+}
+
+/// Runs `ask` with Trackie's sources: the carrier's own tracking page where Trackie reads
+/// one, then `PackageRadar`.
+pub fn with_sources<R>(ask: impl FnOnce(&Sources<'_>) -> R) -> R {
+    ask(&Sources::new(&[
+        #[cfg(unix)]
+        &Periscope,
+        &Radar::new(),
+    ]))
 }
 
 pub fn register(raw: &str, sources: &Sources<'_>) -> Result<()> {

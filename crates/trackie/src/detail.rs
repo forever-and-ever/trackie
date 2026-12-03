@@ -1,6 +1,6 @@
 use brass_poolrooms::chrome;
 use egui::{Id, Modal, ScrollArea, Ui};
-use trackie_engine::Parcel;
+use trackie_engine::{Expected, Parcel, When};
 
 use crate::bookkeeper::Tracked;
 
@@ -85,6 +85,19 @@ fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>
 
     if let Some(history) = &parcel.history {
         ui.strong(&history.status);
+        if let Some(Expected { day, window }) = &history.expected {
+            let day = day.strftime("%a %Y-%m-%d");
+            ui.label(match window {
+                Some(window) => format!("Expected {day}, {window}"),
+                None => format!("Expected {day}"),
+            });
+        }
+        if let Some(origin) = &history.origin {
+            ui.label(format!("From {origin}"));
+        }
+        if let Some(destination) = &history.destination {
+            ui.label(format!("To {destination}"));
+        }
         ui.label(format!("Source: {}", history.source));
         if let Some(detail) = &history.detail {
             ui.label(detail);
@@ -99,7 +112,10 @@ fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>
                     if let Some(place) = &scan.place {
                         ui.label(place);
                     }
-                    ui.monospace(scan.when.strftime("%Y-%m-%d %H:%M:%S").to_string());
+                    ui.monospace(match scan.when {
+                        When::Moment(moment) => moment.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+                        When::Day(day) => day.to_string(),
+                    });
                 }
             });
     } else if parcel.fault.is_none() {

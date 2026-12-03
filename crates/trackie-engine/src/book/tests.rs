@@ -2,7 +2,9 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::scope;
 use std::time::Duration;
 
-use crate::{Book, Failure, History, NumberFault, Provider, Sources, TrackingNumber};
+use crate::{
+    Book, Carrier, Failure, History, NumberFault, Provider, Scan, Sources, TrackingNumber, When,
+};
 use anyhow::{Context as _, anyhow};
 use tempfile::tempdir;
 
@@ -12,7 +14,11 @@ struct Delayed {
 }
 
 impl Provider for Delayed {
-    fn lookup(&self, _: &TrackingNumber) -> Result<History, Failure> {
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some("Fixture")
+    }
+
+    fn lookup(&self, _: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
         self.reserved.send(()).context("reservation")?;
         self.complete
             .recv_timeout(Duration::from_secs(10))
@@ -21,26 +27,40 @@ impl Provider for Delayed {
     }
 }
 
-struct Delivered;
+struct Delivered(&'static str);
 impl Provider for Delivered {
-    fn lookup(&self, _: &TrackingNumber) -> Result<History, Failure> {
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some(self.0)
+    }
+
+    fn lookup(&self, _: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
         Ok(delivered("Fresh"))
     }
 }
 
-struct Refusing;
+struct Refusing(&'static str);
 impl Provider for Refusing {
-    fn lookup(&self, _: &TrackingNumber) -> Result<History, Failure> {
-        Err(Failure::Refused("Fixture"))
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some(self.0)
+    }
+
+    fn lookup(&self, _: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
+        Err(Failure::Refused(self.0))
     }
 }
 
-struct Unreachable;
+struct Unreachable(&'static str);
 impl Provider for Unreachable {
-    fn lookup(&self, _: &TrackingNumber) -> Result<History, Failure> {
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some(self.0)
+    }
+
+    fn lookup(&self, _: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
         Err(anyhow!("unexpected provider request").into())
     }
 }
+
+const WHENS: [&str; 2] = ["2025-12-04", "2025-12-05T10:20:00"];
 
 fn delivered(status: &str) -> History {
     History {
@@ -49,7 +69,17 @@ fn delivered(status: &str) -> History {
         status: status.to_owned(),
         detail: None,
         delivered: true,
-        scans: Vec::new(),
+        expected: None,
+        origin: None,
+        destination: None,
+        scans: WHENS
+            .iter()
+            .map(|when| Scan {
+                when: When::try_from((*when).to_owned()).expect("fixture time"),
+                description: String::new(),
+                place: None,
+            })
+            .collect(),
     }
 }
 
@@ -71,7 +101,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
             .recv_timeout(Duration::from_secs(10))
             .expect("reserved attempt");
         let pending = second
-            .add(&number, &Sources::new(&[&Unreachable]))
+            .add(&number, &Sources::new(&[&Unreachable("Fixture")]))
             .expect_err("reservation excludes CLI duplicate");
         assert!(pending.to_string().contains("current check"));
         let first_id = second.parcels().expect("read book")[0].id;
@@ -79,7 +109,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
             .remove(first_id)
             .expect("remove parcel during refresh");
         second
-            .add(&number, &Sources::new(&[&Delivered]))
+            .add(&number, &Sources::new(&[&Delivered("Fixture")]))
             .expect("replace parcel");
         release.send(()).expect("release stale lookup");
         worker
@@ -100,14 +130,24 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
             .expect("carrier tracking link")
             .contains(number.as_str())
     );
+    let history = parcels[0].history.as_ref().expect("history");
+    assert_eq!(history.status, "Fresh");
+    // jiff reads a day as midnight and a time as its day, so each must return in its own shape.
     assert_eq!(
-        parcels[0].history.as_ref().expect("history").status,
-        "Fresh"
+        history
+            .scans
+            .iter()
+            .map(|scan| scan.when)
+            .collect::<Vec<_>>(),
+        [
+            When::Day("2025-12-04".parse().expect("day")),
+            When::Moment("2025-12-05T10:20:00".parse().expect("time")),
+        ]
     );
     assert!(reopened.next_check().expect("deadline").is_none());
     let bad_digit = TrackingNumber::parse("1Z999AA10123456785").expect("number format");
     let error = second
-        .add(&bad_digit, &Sources::new(&[&Unreachable]))
+        .add(&bad_digit, &Sources::new(&[&Unreachable("Fixture")]))
         .expect_err("invalid checksum");
     assert!(matches!(
         error.downcast_ref::<NumberFault>(),
@@ -116,32 +156,47 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
 }
 
 #[test]
-fn refusal_pauses_other_parcels_across_connections() {
+fn a_refusal_pauses_its_source_alone_across_connections() {
     let state = tempdir().expect("temporary store");
     let mut book = Book::open(state.path()).expect("first connection");
     let one = TrackingNumber::parse("1Z999AA10123456784").expect("sample number");
     let two = TrackingNumber::parse("1Z5R89390357567127").expect("sample number");
-    let error = book
-        .add(&one, &Sources::new(&[&Refusing]))
-        .expect_err("provider refusal");
-    assert!(format!("{error:#}").contains("refused"));
+    let three = TrackingNumber::parse("9405511899223197428490").expect("sample number");
+    book.add(
+        &one,
+        &Sources::new(&[&Refusing("Carrier"), &Delivered("Fixture")]),
+    )
+    .expect("the next source answers after a refusal");
 
     let mut other = Book::open(state.path()).expect("second connection");
     let error = other
-        .add(&two, &Sources::new(&[&Unreachable]))
-        .expect_err("global pause");
+        .add(
+            &two,
+            &Sources::new(&[&Unreachable("Carrier"), &Refusing("Fixture")]),
+        )
+        .expect_err("refusal by the last source");
+    assert!(format!("{error:#}").contains("Fixture refused"));
+    let error = other
+        .add(
+            &three,
+            &Sources::new(&[&Unreachable("Carrier"), &Unreachable("Fixture")]),
+        )
+        .expect_err("every source paused");
     assert!(error.to_string().contains("pause"));
     assert!(
         !other
-            .refresh_one(&Sources::new(&[&Unreachable]))
+            .refresh_one(&Sources::new(&[
+                &Unreachable("Carrier"),
+                &Unreachable("Fixture")
+            ]))
             .expect("no due parcel")
     );
-    assert_eq!(other.parcels().expect("read book").len(), 2);
+    assert_eq!(other.parcels().expect("read book").len(), 3);
     assert!(
         other
             .next_check()
             .expect("deadline")
-            .expect("paused parcel")
+            .expect("paused parcels")
             > Duration::from_hours(23)
     );
 }

@@ -122,9 +122,25 @@ impl Gazetteer {
     }
 
     pub fn locate(&self, place: &str) -> Option<Place> {
-        let mut parts = place.split(',').map(key).filter(|part| !part.is_empty());
-        let name = parts.next()?;
-        let qualifiers: Vec<_> = parts.collect();
+        let mut parts = place.split(',');
+        let name = key(parts.next()?);
+        let qualifiers: Vec<_> = parts
+            .map(|part| {
+                // USPS writes "TX 75601"; the postcode names no region.
+                let part = part.trim();
+                key(match part.rsplit_once(' ') {
+                    Some((region, postcode))
+                        if postcode
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || byte == b'-') =>
+                    {
+                        region
+                    }
+                    _ => part,
+                })
+            })
+            .filter(|part| !part.is_empty())
+            .collect();
         let country = qualifiers
             .last()
             .and_then(|country| self.countries.get(country));
@@ -235,6 +251,10 @@ mod tests {
                 latitude: 32.5007,
                 longitude: -94.7405
             })
+        );
+        assert_eq!(
+            gazetteer.locate("LONGVIEW, TX 75601"),
+            gazetteer.locate("Longview, TX")
         );
         assert_eq!(
             gazetteer.locate("Longview, WA"),

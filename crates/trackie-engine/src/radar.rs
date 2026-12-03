@@ -8,7 +8,7 @@ use scraper::{ElementRef, Html, Selector};
 use serde::Deserialize;
 use ureq::{Agent, Error, http::StatusCode};
 
-use crate::{Failure, History, Provider, Scan, TrackingNumber};
+use crate::{Carrier, Failure, History, Provider, Scan, TrackingNumber, When};
 
 const ORIGIN: &str = "https://packageradar.com";
 const NAME: &str = "PackageRadar";
@@ -42,7 +42,11 @@ impl Default for Radar {
 }
 
 impl Provider for Radar {
-    fn lookup(&self, number: &TrackingNumber) -> Result<History, Failure> {
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some(NAME)
+    }
+
+    fn lookup(&self, number: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
         let mut page = self
             .0
             .post(format!("{ORIGIN}/form"))
@@ -153,7 +157,7 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
             delivered = row.select(&SELECTORS.delivery).next().is_some();
         }
         scans.push(Scan {
-            when,
+            when: When::Moment(when),
             description: text(summary),
             place: row
                 .select(&SELECTORS.place)
@@ -175,6 +179,9 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
             status: checkpoint_status(&scans).to_owned(),
             detail,
             delivered,
+            expected: None,
+            origin: None,
+            destination: None,
             scans,
         }));
     }
@@ -214,7 +221,7 @@ fn checkpoint_status(scans: &[Scan]) -> &str {
         .unwrap_or_default()
 }
 
-fn text(element: ElementRef<'_>) -> String {
+pub(super) fn text(element: ElementRef<'_>) -> String {
     element
         .text()
         .collect::<String>()

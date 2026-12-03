@@ -14,7 +14,9 @@ use tempfile::tempdir;
 use trackie_contract::{
     ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE, pin,
 };
-use trackie_engine::{Book, Failure, History, Provider, Scan, Sources, TrackingNumber, register};
+use trackie_engine::{
+    Book, Carrier, Failure, History, Provider, Scan, Sources, TrackingNumber, When, register,
+};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const FIRST: &str = "1Z999AA10123456784";
@@ -412,7 +414,11 @@ fn seed_geography(testbed: &Testbed) -> Result<()> {
 struct Fixture;
 
 impl Provider for Fixture {
-    fn lookup(&self, number: &TrackingNumber) -> Result<History, Failure> {
+    fn source(&self, _: &Carrier) -> Option<&'static str> {
+        Some("PackageRadar")
+    }
+
+    fn lookup(&self, number: &TrackingNumber, _: &Carrier) -> Result<History, Failure> {
         let (from, to) = match number.as_str() {
             FIRST => ("Houston, TX, United States", "Longview, TX, United States"),
             SECOND => (
@@ -428,7 +434,7 @@ impl Provider for Fixture {
 fn history(number: &TrackingNumber, from: &str, to: &str) -> Result<History> {
     let event = |when: &str, description: &str, place: &str| -> Result<Scan> {
         Ok(Scan {
-            when: when.parse()?,
+            when: When::Moment(when.parse()?),
             description: description.to_owned(),
             place: Some(place.to_owned()),
         })
@@ -439,6 +445,9 @@ fn history(number: &TrackingNumber, from: &str, to: &str) -> Result<History> {
         status: "The package was delivered.".to_owned(),
         detail: None,
         delivered: true,
+        expected: None,
+        origin: None,
+        destination: None,
         scans: vec![
             event("2025-12-05T08:30:00", "Package in transit", from)?,
             event("2025-12-05T10:29:00", "Package delivered", to)?,

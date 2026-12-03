@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{DirBuilder, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -6,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::{
     Carrier, Failure, History, Parcel, Sources, TrackingNumber, radar::restore_checkpoint_status,
@@ -35,9 +36,10 @@ impl Book {
         database
             .open(&path)
             .with_context(|| format!("open {}", path.display()))?;
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.execute_batch(
+        let schema = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schema.execute_batch(
             "CREATE TABLE IF NOT EXISTS parcel (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 number TEXT NOT NULL UNIQUE,
@@ -46,11 +48,23 @@ impl Book {
                 fault TEXT,
                 next_check INTEGER
             ) STRICT;
-            CREATE TABLE IF NOT EXISTS refusal (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            CREATE TABLE IF NOT EXISTS pause (
+                source TEXT PRIMARY KEY,
                 until INTEGER NOT NULL
             ) STRICT;",
         )?;
+        // Earlier books paused every request in `refusal`; PackageRadar was then the one source.
+        if schema.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'refusal')",
+            [],
+            |row| row.get(0),
+        )? {
+            schema.execute_batch(
+                "INSERT OR REPLACE INTO pause SELECT 'PackageRadar', until FROM refusal;
+                 DROP TABLE refusal;",
+            )?;
+        }
+        schema.commit()?;
         Ok(Self(connection))
     }
 
@@ -80,14 +94,14 @@ impl Book {
     }
 
     pub fn add(&mut self, number: &TrackingNumber, sources: &Sources<'_>) -> Result<()> {
-        let carrier = serde_json::to_string(&number.carrier()?)?;
+        let carrier = number.carrier()?;
         let now = Timestamp::now().as_second();
         let transaction = self.0.transaction()?;
         let (id, history, fault) = transaction.query_row(
             "INSERT INTO parcel (number, carrier, next_check) VALUES (?1, ?2, ?3)
              ON CONFLICT(number) DO UPDATE SET number = excluded.number
              RETURNING id, history IS NOT NULL, fault",
-            params![number.as_str(), carrier, now],
+            params![number.as_str(), serde_json::to_string(&carrier)?, now],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -97,14 +111,12 @@ impl Book {
             },
         )?;
         let reserved = transaction.execute(
-            "UPDATE parcel SET next_check = ?2 + ?3
-             WHERE id = ?1 AND next_check <= ?2
-             AND NOT EXISTS (SELECT 1 FROM refusal WHERE until > ?2)",
+            "UPDATE parcel SET next_check = ?2 + ?3 WHERE id = ?1 AND next_check <= ?2",
             params![id, now, INTERVAL],
         )? > 0;
         transaction.commit()?;
-        if reserved {
-            return self.check(id, number, sources);
+        if reserved && self.check(id, number, &carrier, sources)? {
+            return Ok(());
         }
         if history {
             return Ok(());
@@ -121,11 +133,9 @@ impl Book {
     }
 
     pub fn next_check(&self) -> Result<Option<Duration>> {
-        let seconds: Option<i64> = self.0.query_row(
-            "SELECT MAX(MIN(next_check), COALESCE((SELECT until FROM refusal), 0)) FROM parcel",
-            [],
-            |row| row.get(0),
-        )?;
+        let seconds: Option<i64> =
+            self.0
+                .query_row("SELECT MIN(next_check) FROM parcel", [], |row| row.get(0))?;
         let now = Timestamp::now().as_second();
         Ok(seconds.map(|deadline| {
             Duration::from_secs(u64::try_from(deadline.saturating_sub(now)).unwrap_or(0))
@@ -134,55 +144,108 @@ impl Book {
 
     pub fn refresh_one(&mut self, sources: &Sources<'_>) -> Result<bool> {
         let now = Timestamp::now().as_second();
-        let due: Option<(i64, String)> = self
+        let due: Option<(i64, String, String)> = self
             .0
             .query_row(
                 "UPDATE parcel SET next_check = ?1 + ?2 WHERE id = (
                 SELECT id FROM parcel WHERE next_check <= ?1
-                AND NOT EXISTS (SELECT 1 FROM refusal WHERE until > ?1)
                 ORDER BY next_check, id LIMIT 1
-            ) RETURNING id, number",
+            ) RETURNING id, number, carrier",
                 params![now, INTERVAL],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((id, number)) = due else {
+        let Some((id, number, carrier)) = due else {
             return Ok(false);
         };
-        self.check(id, &TrackingNumber::parse(&number)?, sources)?;
+        self.check(
+            id,
+            &TrackingNumber::parse(&number)?,
+            &serde_json::from_str(&carrier)?,
+            sources,
+        )?;
         Ok(true)
     }
 
-    fn check(&mut self, id: i64, number: &TrackingNumber, sources: &Sources<'_>) -> Result<()> {
-        match sources.lookup(number) {
-            Ok(history) => {
-                let now = Timestamp::now().as_second();
-                self.0.execute(
-                    "UPDATE parcel SET history = ?2, fault = NULL, next_check = ?3 WHERE id = ?1",
-                    params![
-                        id,
-                        serde_json::to_string(&history)?,
-                        (!history.delivered).then_some(now + INTERVAL)
-                    ],
-                )?;
-                Ok(())
+    /// Asks the parcel's sources in order, passing over paused ones, until one answers.
+    /// `false` when all of them are paused.
+    fn check(
+        &mut self,
+        id: i64,
+        number: &TrackingNumber,
+        carrier: &Carrier,
+        sources: &Sources<'_>,
+    ) -> Result<bool> {
+        let mut pauses: HashMap<String, i64> = self
+            .0
+            .prepare("SELECT source, until FROM pause WHERE until > ?1")?
+            .query_map([Timestamp::now().as_second()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut fault = None;
+        for (provider, source) in sources.serving(carrier) {
+            if pauses.contains_key(source) {
+                continue;
             }
-            Err(fault) => {
-                let transaction = self.0.transaction()?;
-                if matches!(fault, Failure::Refused(_)) {
-                    transaction.execute(
-                        "INSERT INTO refusal VALUES (1, ?1)
-                         ON CONFLICT(singleton) DO UPDATE SET until = excluded.until",
-                        [Timestamp::now().as_second() + BACKOFF],
+            // The parcel keeps the last source's word; an earlier failure is only logged.
+            let superseded = match provider.lookup(number, carrier) {
+                Ok(history) => {
+                    self.0.execute(
+                        "UPDATE parcel SET history = ?2, fault = NULL, next_check = ?3 WHERE id = ?1",
+                        params![
+                            id,
+                            serde_json::to_string(&history)?,
+                            (!history.delivered).then_some(Timestamp::now().as_second() + INTERVAL)
+                        ],
                     )?;
+                    fault.take()
                 }
-                transaction.execute(
-                    "UPDATE parcel SET fault = ?2 WHERE id = ?1",
-                    params![id, fault.to_string()],
-                )?;
-                transaction.commit()?;
+                Err(error) => {
+                    if matches!(error, Failure::Refused(_)) {
+                        let until = Timestamp::now().as_second() + BACKOFF;
+                        self.0.execute(
+                            "INSERT INTO pause VALUES (?1, ?2)
+                             ON CONFLICT(source) DO UPDATE SET until = excluded.until",
+                            params![source, until],
+                        )?;
+                        pauses.insert(source.to_owned(), until);
+                    }
+                    fault.replace((source, error))
+                }
+            };
+            if let Some((source, superseded)) = superseded {
+                eprintln!("{source}: {superseded:#}");
+            }
+            if fault.is_none() {
+                return Ok(true);
+            }
+        }
+        // A parcel whose every source is paused sleeps until the first of them resumes.
+        let resume = sources
+            .serving(carrier)
+            .map(|(_, source)| pauses.get(source).copied())
+            .collect::<Option<Vec<_>>>()
+            .and_then(|pauses| pauses.into_iter().min());
+        let transaction = self.0.transaction()?;
+        if let Some(resume) = resume {
+            transaction.execute(
+                "UPDATE parcel SET next_check = MAX(next_check, ?2) WHERE id = ?1",
+                params![id, resume],
+            )?;
+        }
+        if let Some((_, fault)) = &fault {
+            transaction.execute(
+                "UPDATE parcel SET fault = ?2 WHERE id = ?1",
+                params![id, fault.to_string()],
+            )?;
+        }
+        transaction.commit()?;
+        match fault {
+            Some((_, fault)) => {
                 Err(fault).context("parcel saved, but tracking could not be updated")
             }
+            None => Ok(false),
         }
     }
 }
