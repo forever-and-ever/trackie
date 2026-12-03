@@ -58,7 +58,13 @@ pub fn run() -> Result<()> {
 
 fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<()> {
     seed_geography(testbed)?;
-    let app = testbed.launch(AppCommand::new(binary).witness("probes/trackie-start.jsonl"))?;
+    testbed.write_private("record-link", b"printf '%s\n' \"$1\" >/test/tracking-url\n")?;
+    testbed.write_private("tracking-url", b"")?;
+    let app = testbed.launch(
+        AppCommand::new(binary)
+            .env("BROWSER", "/bin/sh /test/record-link %s")
+            .witness("probes/trackie-start.jsonl"),
+    )?;
     let session = testbed.x11_session(&app, WindowQuery::title_exact(PRODUCT_NAME), BOOT)?;
     session.focus()?;
     let mut probe: Probe<Observation> = app.witness()?.typed();
@@ -88,6 +94,9 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
         canvas.save_png(artifacts.join("parcels.png"))?;
         drifted.save_png(artifacts.join("parcels-drift.png"))?;
     }
+    verify_tracking_label(
+        testbed, &app, &session, &mut probe, &drifted, first_id, artifacts,
+    )?;
     let (x, y) = second_pin.center();
     let _ = session.click(x, y, Button::Primary)?;
     let title = settled_anchor(&mut probe, &app, POPUP)?;
@@ -130,6 +139,61 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     )?;
     restart.terminate()?;
     tray_manager.terminate()?;
+    Ok(())
+}
+
+fn verify_tracking_label(
+    testbed: &Testbed,
+    app: &Application<'_>,
+    session: &X11Session<'_, '_>,
+    probe: &mut Probe<Observation>,
+    unlabelled: &egui_tester::Frame,
+    parcel: i64,
+    artifacts: Option<&Path>,
+) -> Result<()> {
+    let target = trackie_contract::tracking_label(parcel);
+    let _ = session.key_down(Key::Alt)?;
+    let label = settled_anchor(probe, app, &target)?;
+    let region = PixelRegion::anchor(&label);
+    let labelled = session.wait_changed_region(unlabelled, region, 0.08, 30, WAIT)?;
+    if let Some(artifacts) = artifacts {
+        labelled.save_png(artifacts.join("tracking-labels.png"))?;
+    }
+
+    let pin = pin(parcel);
+    let location = settled_anchor(probe, app, &pin)?.center();
+    let (x, y) = label.center();
+    let click = session.click(x, y, Button::Primary)?;
+    let url = format!("https://wwwapps.ups.com/WebTracking/track?track=yes&trackNums={FIRST}\n");
+    app.wait_until(WAIT, "carrier URL passed to the browser opener", || {
+        Ok(testbed.read_private_to_string("tracking-url")? == url)
+    })?;
+    let after = probe.wait(
+        app,
+        WAIT,
+        "map presented after the tracking link click",
+        |frame| frame.begun_ns >= click.completed_ns(),
+    )?;
+    ensure!(!after.state.popup, "tracking link opened parcel details");
+    ensure!(
+        after
+            .anchor(&pin)
+            .is_some_and(|anchor| anchor.center() == location),
+        "tracking link panned the map"
+    );
+
+    let release = session.key_up(Key::Alt)?;
+    probe.wait(
+        app,
+        WAIT,
+        "tracking number hidden when Alt is released",
+        |frame| frame.begun_ns >= release.triggered_ns() && frame.anchor(&target).is_none(),
+    )?;
+    let cleared = session.wait_changed_region(&labelled, region, 0.08, 30, WAIT)?;
+    ensure!(
+        cleared.difference_region(unlabelled, region, 30)? < 0.05,
+        "tracking number did not clear from the map",
+    );
     Ok(())
 }
 

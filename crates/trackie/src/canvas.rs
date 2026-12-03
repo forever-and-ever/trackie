@@ -35,6 +35,12 @@ struct Pin {
     tracks: Vec<usize>,
 }
 
+impl Pin {
+    fn die(&self) -> ForgePin {
+        ForgePin::new(self.at).size(MechanismSize::Medium)
+    }
+}
+
 impl Canvas {
     pub fn new(map: Basemap) -> Self {
         Self {
@@ -249,9 +255,10 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
     }
 
     let mut selected = None;
-    for Pin { at, tracks: nearby } in &grouped {
+    for group in &grouped {
+        let nearby = &group.tracks;
         let first = &tracks[nearby[0]].parcel;
-        let pin = ForgePin::new(*at).size(MechanismSize::Medium);
+        let pin = group.die();
         let rect = pin.grip().intersect(frame.rect);
         if !rect.is_positive() {
             continue;
@@ -284,8 +291,109 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
             ));
         }
     }
+    if Capabilities::of(ui.ctx()).keyboard && ui.input(|input| input.focused && input.modifiers.alt)
+    {
+        tracking_labels(ui, frame.rect, tracks, &grouped);
+    }
     Presentation {
         selected,
         pins: grouped.len(),
+    }
+}
+
+fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
+    let painter = ui.painter_at(sheet);
+    let font = chrome::spatial_font(ui.ctx(), 12.0, egui::FontFamily::Monospace);
+    let [r, g, b] = eternalist_cartography::Intaglio::PAPER;
+    let paper = Color32::from_rgba_unmultiplied(r, g, b, 220);
+    let mut occupied: Vec<_> = pins
+        .iter()
+        .map(|pin| pin.die().grip().expand(1.0))
+        .collect();
+    let ink = Color32::from_rgb(35, 31, 26);
+    for pin in pins {
+        let grip = pin.die().grip();
+        if !sheet.intersects(grip) {
+            continue;
+        }
+        let mut above = grip.top() - 2.0;
+        let mut below = grip.bottom() + 2.0;
+        for &index in &pin.tracks {
+            let parcel = &tracks[index].parcel;
+            let galley = painter.layout_no_wrap(
+                parcel.number.as_str().to_owned(),
+                font.clone(),
+                Color32::PLACEHOLDER,
+            );
+            let size = galley.size() + vec2(4.0, 4.0);
+            if size.x > sheet.width() {
+                continue;
+            }
+            let x = grip.center().x;
+            // Center the number if it fits; try aligning either end before moving below the pin.
+            let available = |top: f32| {
+                [x - size.x * 0.5, x, x - size.x]
+                    .into_iter()
+                    .map(|left| {
+                        let left = left.clamp(sheet.left(), sheet.right() - size.x);
+                        Rect::from_min_size(egui::pos2(left, top), size)
+                    })
+                    .find(|rect| {
+                        sheet.contains_rect(*rect)
+                            && !occupied.iter().any(|prior| prior.intersects(*rect))
+                    })
+            };
+            let rect = if let Some(rect) = available(above - size.y) {
+                above = rect.top() - 1.0;
+                rect
+            } else if let Some(rect) = available(below) {
+                below = rect.bottom() + 1.0;
+                rect
+            } else {
+                continue;
+            };
+            occupied.push(rect);
+            let mut underline = Stroke::NONE;
+            if let Some(url) = &parcel.carrier.tracking_url {
+                // Claim dragging too, so a slip starting on the link cannot pan the map.
+                let link = ui.interact(
+                    rect,
+                    Id::new(("tracking-number", parcel.id)),
+                    Sense::click_and_drag(),
+                );
+                link.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Link,
+                        ui.is_enabled(),
+                        galley.text(),
+                    )
+                });
+                if link.hovered() || link.has_focus() {
+                    underline = Stroke::new(1.0, ink);
+                }
+                if link.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if link.clicked() || link.middle_clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+            let pos = rect.shrink(2.0).min;
+            for offset in [
+                vec2(-1.0, 0.0),
+                vec2(1.0, 0.0),
+                vec2(0.0, -1.0),
+                vec2(0.0, 1.0),
+            ] {
+                painter.galley(pos + offset, galley.clone(), paper);
+            }
+            painter.add(egui::epaint::TextShape::new(pos, galley, ink).with_underline(underline));
+            #[cfg(feature = "egui-test")]
+            eternalist_apps::witness::rect(
+                ui.ctx(),
+                trackie_contract::tracking_label(parcel.id),
+                rect,
+            );
+        }
     }
 }

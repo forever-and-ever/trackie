@@ -59,6 +59,11 @@ const MAP: &[GuideGesture] = &[
         "Select its pin, or choose Parcels without a location to find it by number.",
         &[],
     ),
+    GuideGesture::new(
+        "Show tracking numbers",
+        "Hold Alt (Option on Mac) to show numbers on the map. Select a linked number to open the carrier’s tracking page.",
+        &[],
+    ),
 ];
 const PARCEL: &[GuideGesture] = &[
     GuideGesture::new(
@@ -83,7 +88,11 @@ const ENTRY: &[GuideGesture] = &[GuideGesture::new(
     &[Shortcut::new(ShortcutModifiers::NONE, ShortcutKey::Enter)],
 )];
 
-pub const MAP_GUIDE: GuideGroup = GuideGroup::new("MAP", MAP);
+pub fn map_guide(ctx: &egui::Context) -> GuideGroup {
+    // A held modifier is not a Shortcut; the guide cannot filter this row itself.
+    let count = MAP.len() - usize::from(!eternalist_apps::Capabilities::of(ctx).keyboard);
+    GuideGroup::new("MAP", &MAP[..count])
+}
 pub const PARCEL_GUIDE: GuideGroup = GuideGroup::new("PARCEL DETAILS", PARCEL);
 pub const ENTRY_GUIDE: GuideGroup = GuideGroup::new("ADD PARCEL", ENTRY);
 

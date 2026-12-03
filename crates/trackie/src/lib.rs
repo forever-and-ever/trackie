@@ -212,18 +212,19 @@ impl NativeApp for Tracker {
         {
             self.entry = None;
         }
+        let map = commands::map_guide(ui.ctx());
         let (groups, status) = if self.entry.is_some() {
             (
-                &[commands::MAP_GUIDE, commands::ENTRY_GUIDE][..],
+                &[map, commands::ENTRY_GUIDE][..],
                 CommandStatus::Disabled("The parcel entry is already open."),
             )
         } else if self.selected.is_some() {
             (
-                &[commands::MAP_GUIDE, commands::PARCEL_GUIDE][..],
+                &[map, commands::PARCEL_GUIDE][..],
                 CommandStatus::Disabled("Close the parcel details first."),
             )
         } else {
-            (&[commands::MAP_GUIDE][..], CommandStatus::Enabled)
+            (&[map][..], CommandStatus::Enabled)
         };
         self.guide.show(
             ui.ctx(),

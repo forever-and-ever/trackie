@@ -31,6 +31,11 @@ pub fn destination(id: i64) -> String {
 }
 
 #[cfg(feature = "observe")]
+pub fn tracking_label(id: i64) -> String {
+    format!("trackie.tracking-label/{id}")
+}
+
+#[cfg(feature = "observe")]
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct Observation {
     pub parcels: usize,
