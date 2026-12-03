@@ -200,3 +200,25 @@ fn a_refusal_pauses_its_source_alone_across_connections() {
             > Duration::from_hours(23)
     );
 }
+
+#[test]
+fn a_failed_check_is_retried_sooner_with_each_wait_doubling_up_to_the_interval() {
+    let state = tempdir().expect("temporary store");
+    let mut book = Book::open(state.path()).expect("book");
+    let number = TrackingNumber::parse("1Z999AA10123456784").expect("sample number");
+    let wait = |book: &Book| book.next_check().expect("deadline").expect("undelivered");
+
+    book.add(&number, &Sources::new(&[&Unreachable("Fixture")]))
+        .expect_err("failed first check");
+    let id = book.parcels().expect("read book")[0].id;
+    assert!(wait(&book) <= Duration::from_mins(15));
+    let mut again = || {
+        book.check_now(id, &Sources::new(&[&Unreachable("Fixture")]))
+            .expect("the parcel keeps the fault");
+        wait(&book)
+    };
+    let second = again();
+    assert!(Duration::from_mins(15) < second && second <= Duration::from_mins(30));
+    let settled = (0..5).map(|_| again()).last().expect("later checks");
+    assert!(Duration::from_hours(2) < settled && settled <= Duration::from_hours(4));
+}

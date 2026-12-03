@@ -7,12 +7,14 @@ and its scan history. For UPS and USPS the source is the carrier's own tracking
 page, read through a private headless Chromium or Chrome found on `PATH`. For
 other carriers, without a browser, or while the carrier refuses, the source is
 PackageRadar. Select a marker to read the scans, open the carrier's
-tracking page, or remove the parcel. Parcels without a resolved location
+tracking page, check the parcel at once, or remove it. Parcels without a resolved location
 remain available from the map's upper-right control.
 
-While Trackie is running, it checks undelivered parcels at intervals of at
-least four hours. A source that refuses is not asked again for 24 hours; the
-other sources stay in use.
+While Trackie is running, it checks each undelivered parcel four hours after
+its last answered check. A failed check is tried again after 15 minutes, each
+further failure doubling the wait up to those four hours. A source that refuses
+is not asked again for 24 hours, even by a check you ask for; the other sources
+stay in use.
 Closing the window keeps tracking active only if a desktop tray icon is
 available; choose **Quit Trackie** there to exit.
 

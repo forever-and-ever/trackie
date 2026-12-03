@@ -29,17 +29,23 @@ pub struct Projection {
 
 pub struct Bookkeeper {
     published: SupersedingReceiver<Result<Projection>>,
-    check: Sender<()>,
+    due: Sender<()>,
     remove: Sender<i64>,
-    add: Sender<Registration>,
+    errand: Sender<Errand>,
     deadline: Deadline,
     actor: Option<JoinHandle<()>>,
     stop: Sender<()>,
 }
 
-struct Registration {
-    number: String,
+/// Work the user waits on, answered once the book it changed is published.
+struct Errand {
+    task: Task,
     reply: Sender<Result<()>>,
+}
+
+enum Task {
+    Add(String),
+    Check(i64),
 }
 
 type Deadline = Arc<Mutex<Option<Instant>>>;
@@ -47,9 +53,9 @@ type Deadline = Arc<Mutex<Option<Instant>>>;
 impl Bookkeeper {
     pub fn raise(data: PathBuf, cache: PathBuf, wake: NativeWake) -> Result<Self> {
         let (publish, published) = superseding_channel();
-        let (check, timed) = bounded(1);
+        let (due, timed) = bounded(1);
         let (remove, removals) = bounded(1);
-        let (add, additions) = bounded::<Registration>(1);
+        let (errand, errands) = bounded::<Errand>(1);
         let (stop, stopped) = bounded(1);
         let deadline = Deadline::default();
         let alarm = Arc::clone(&deadline);
@@ -61,18 +67,21 @@ impl Bookkeeper {
                         with_sources(|sources| {
                         let mut completed: Option<(Sender<Result<()>>, Result<()>)> = None;
                         loop {
-                            // Publish before confirming registration so the entry can close
-                            // on the same pass that shows the saved parcel.
+                            // Publish before answering an errand, so its outcome arrives with
+                            // the book it changed.
                             registry.publish(&alarm, &wake, &publish)?;
                             if let Some((reply, outcome)) = completed.take() {
                                 let _ = reply.try_send(outcome);
                                 let _ = wake.request_repaint();
                             }
                             select! {
-                                recv(additions) -> message => {
-                                    let Ok(Registration { number, reply }) = message else { break };
-                                    let outcome = TrackingNumber::parse(&number)
-                                        .and_then(|number| registry.book.add(&number, sources));
+                                recv(errands) -> message => {
+                                    let Ok(Errand { task, reply }) = message else { break };
+                                    let outcome = match task {
+                                        Task::Add(number) => TrackingNumber::parse(&number)
+                                            .and_then(|number| registry.book.add(&number, sources)),
+                                        Task::Check(id) => registry.book.check_now(id, sources),
+                                    };
                                     completed = Some((reply, outcome));
                                 },
                                 recv(stopped) -> _ => break,
@@ -102,9 +111,9 @@ impl Bookkeeper {
             })?;
         Ok(Self {
             published,
-            check,
+            due,
             remove,
-            add,
+            errand,
             deadline,
             actor: Some(actor),
             stop,
@@ -116,9 +125,18 @@ impl Bookkeeper {
     }
 
     pub fn add(&self, number: String) -> Result<Receiver<Result<()>>> {
+        self.run(Task::Add(number))
+    }
+
+    /// Checks the parcel at once instead of when it is next due.
+    pub fn check(&self, id: i64) -> Result<Receiver<Result<()>>> {
+        self.run(Task::Check(id))
+    }
+
+    fn run(&self, task: Task) -> Result<Receiver<Result<()>>> {
         let (reply, outcome) = bounded(1);
-        self.add
-            .try_send(Registration { number, reply })
+        self.errand
+            .try_send(Errand { task, reply })
             .map_err(|_| anyhow::anyhow!("Could not start checking the parcel."))?;
         Ok(outcome)
     }
@@ -138,7 +156,7 @@ impl Bookkeeper {
             && deadline.is_some_and(|time| time <= now)
         {
             *deadline = None;
-            let _ = self.check.try_send(());
+            let _ = self.due.try_send(());
         }
     }
 }

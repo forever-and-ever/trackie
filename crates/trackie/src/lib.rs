@@ -14,6 +14,7 @@ use brass_poolrooms::{
     chrome,
     water::{Frame, Surface, Wetness},
 };
+use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Context, Rect, Ui};
 use eternalist_apps::{
     Capabilities, CloseDisposition, Ingress, LivingWait, NativeApp, NativeWake, ProductIdentity,
@@ -55,7 +56,9 @@ struct Tracker {
     entry: Option<Entry>,
     guide: CommandGuide,
     removing: Option<i64>,
-    removal_fault: Option<String>,
+    checking: Option<(i64, Receiver<Result<()>>)>,
+    /// What the open parcel's last check or removal could not do.
+    parcel_fault: Option<String>,
     water: Surface,
     wait: LivingWait,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -98,7 +101,8 @@ impl Tracker {
             entry: None,
             guide: CommandGuide::default().with_surfaces(GuideSurfaces::KeyboardOnly),
             removing: None,
-            removal_fault: None,
+            checking: None,
+            parcel_fault: None,
             water: Surface::new(Wetness::Wet),
             wait: LivingWait::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -109,6 +113,16 @@ impl Tracker {
     }
 
     fn publish(&mut self) {
+        if let Some((id, reply)) = self.checking.take() {
+            match reply.try_recv() {
+                Err(TryRecvError::Empty) => self.checking = Some((id, reply)),
+                Ok(Err(fault)) if matches!(self.selected, Some(Selection::Parcel(open)) if open == id) =>
+                {
+                    self.parcel_fault = Some(format!("{fault:#}"));
+                }
+                _ => {}
+            }
+        }
         match self.book.next() {
             Some(Ok(projection)) => {
                 if let Some(id) = self.removing {
@@ -116,7 +130,7 @@ impl Tracker {
                         && *failed == id
                     {
                         self.removing = None;
-                        self.removal_fault = Some(fault.clone());
+                        self.parcel_fault = Some(fault.clone());
                     } else if !projection.tracks.iter().any(|track| track.parcel.id == id) {
                         self.removing = None;
                         self.selected = None;
@@ -134,13 +148,21 @@ impl Tracker {
         }
     }
 
+    fn check(&mut self, id: i64) {
+        self.parcel_fault = None;
+        match self.book.check(id) {
+            Ok(reply) => self.checking = Some((id, reply)),
+            Err(error) => self.parcel_fault = Some(format!("{error:#}")),
+        }
+    }
+
     fn removal(&mut self, id: i64) {
         match self.book.remove(id) {
             Ok(()) => {
-                self.removal_fault = None;
+                self.parcel_fault = None;
                 self.removing = Some(id);
             }
-            Err(error) => self.removal_fault = Some(format!("{error:#}")),
+            Err(error) => self.parcel_fault = Some(format!("{error:#}")),
         }
     }
 }
@@ -192,7 +214,7 @@ impl NativeApp for Tracker {
             && let Some(open) = selected
         {
             self.selected = Some(open);
-            self.removal_fault = None;
+            self.parcel_fault = None;
         }
         if let Some(selection) = &mut self.selected {
             match detail::draw(
@@ -200,10 +222,12 @@ impl NativeApp for Tracker {
                 tracks,
                 selection,
                 self.removing.is_some(),
-                self.removal_fault.as_deref(),
+                self.checking.as_ref().map(|(id, _)| *id),
+                self.parcel_fault.as_deref(),
             ) {
                 detail::Decision::Stay => {}
                 detail::Decision::Close => self.selected = None,
+                detail::Decision::Check(id) => self.check(id),
                 detail::Decision::Remove(id) => self.removal(id),
             }
         }

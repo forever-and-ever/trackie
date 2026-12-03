@@ -6,15 +6,27 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::{
     Carrier, Failure, History, Parcel, Sources, TrackingNumber, radar::restore_checkpoint_status,
 };
 
+/// From an answered check to the parcel's next.
 const INTERVAL: i64 = 4 * 60 * 60;
-const BACKOFF: i64 = 24 * 60 * 60;
+/// From a first failed check to the next; each further failure doubles it, up to `INTERVAL`.
+const RETRY: i64 = 15 * 60;
+/// How long a source that refused is left alone.
+const PAUSE: i64 = 24 * 60 * 60;
+
+enum Checked {
+    Answered,
+    /// No source answered; the text is the fault the parcel now carries.
+    Failed(String),
+    /// Every source is paused, until the given time where any serves the carrier.
+    Paused(Option<i64>),
+}
 
 pub struct Book(Connection);
 
@@ -46,7 +58,8 @@ impl Book {
                 carrier TEXT NOT NULL,
                 history TEXT,
                 fault TEXT,
-                next_check INTEGER
+                next_check INTEGER,
+                retry INTEGER
             ) STRICT;
             CREATE TABLE IF NOT EXISTS pause (
                 source TEXT PRIMARY KEY,
@@ -63,6 +76,14 @@ impl Book {
                 "INSERT OR REPLACE INTO pause SELECT 'PackageRadar', until FROM refusal;
                  DROP TABLE refusal;",
             )?;
+        }
+        // Earlier books retried a failed check no sooner than an answered one.
+        if !schema.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('parcel') WHERE name = 'retry')",
+            [],
+            |row| row.get(0),
+        )? {
+            schema.execute_batch("ALTER TABLE parcel ADD COLUMN retry INTEGER;")?;
         }
         schema.commit()?;
         Ok(Self(connection))
@@ -115,8 +136,14 @@ impl Book {
             params![id, now, INTERVAL],
         )? > 0;
         transaction.commit()?;
-        if reserved && self.check(id, number, &carrier, sources)? {
-            return Ok(());
+        if reserved {
+            match self.check(id, number, &carrier, sources)? {
+                Checked::Answered => return Ok(()),
+                Checked::Failed(fault) => {
+                    bail!("parcel saved, but tracking could not be updated: {fault}")
+                }
+                Checked::Paused(_) => {}
+            }
         }
         if history {
             return Ok(());
@@ -144,7 +171,7 @@ impl Book {
 
     pub fn refresh_one(&mut self, sources: &Sources<'_>) -> Result<bool> {
         let now = Timestamp::now().as_second();
-        let due: Option<(i64, String, String)> = self
+        let due = self
             .0
             .query_row(
                 "UPDATE parcel SET next_check = ?1 + ?2 WHERE id = (
@@ -155,27 +182,59 @@ impl Book {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((id, number, carrier)) = due else {
+        let Some(due) = due else {
             return Ok(false);
         };
+        self.check_row(due, sources)?;
+        Ok(true)
+    }
+
+    /// Checks one parcel at once, whenever it was next due. A paused source stays paused.
+    pub fn check_now(&mut self, id: i64, sources: &Sources<'_>) -> Result<()> {
+        let row = self
+            .0
+            .query_row(
+                "UPDATE parcel SET next_check = ?2 + ?3 WHERE id = ?1
+                 RETURNING id, number, carrier",
+                params![id, Timestamp::now().as_second(), INTERVAL],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .context("the parcel is no longer in the book")?;
+        match self.check_row(row, sources)? {
+            // A failure is the parcel's own fault to show.
+            Checked::Answered | Checked::Failed(_) => Ok(()),
+            Checked::Paused(Some(resume)) => bail!(
+                "every source for this carrier is paused until {}",
+                Timestamp::from_second(resume)?
+                    .to_zoned(TimeZone::system())
+                    .strftime("%a %H:%M")
+            ),
+            Checked::Paused(None) => bail!("no source tracks this carrier"),
+        }
+    }
+
+    fn check_row(
+        &mut self,
+        (id, number, carrier): (i64, String, String),
+        sources: &Sources<'_>,
+    ) -> Result<Checked> {
         self.check(
             id,
             &TrackingNumber::parse(&number)?,
             &serde_json::from_str(&carrier)?,
             sources,
-        )?;
-        Ok(true)
+        )
     }
 
     /// Asks the parcel's sources in order, passing over paused ones, until one answers.
-    /// `false` when all of them are paused.
     fn check(
         &mut self,
         id: i64,
         number: &TrackingNumber,
         carrier: &Carrier,
         sources: &Sources<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Checked> {
         let mut pauses: HashMap<String, i64> = self
             .0
             .prepare("SELECT source, until FROM pause WHERE until > ?1")?
@@ -183,7 +242,7 @@ impl Book {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let mut faults: Vec<(&str, Failure)> = Vec::new();
+        let mut faults = Vec::new();
         for (provider, source) in sources.serving(carrier) {
             if pauses.contains_key(source) {
                 continue;
@@ -191,23 +250,21 @@ impl Book {
             match provider.lookup(number, carrier) {
                 Ok(history) => {
                     self.0.execute(
-                        "UPDATE parcel SET history = ?2, fault = NULL, next_check = ?3 WHERE id = ?1",
+                        "UPDATE parcel SET history = ?2, fault = NULL, retry = NULL, next_check = ?3
+                         WHERE id = ?1",
                         params![
                             id,
                             serde_json::to_string(&history)?,
                             (!history.delivered).then_some(Timestamp::now().as_second() + INTERVAL)
                         ],
                     )?;
-                    // The parcel keeps the answering source's word; earlier failures are only
-                    // logged.
-                    for (source, fault) in faults {
-                        eprintln!("{source}: {fault:#}");
-                    }
-                    return Ok(true);
+                    return Ok(Checked::Answered);
                 }
                 Err(error) => {
+                    // The log keeps the whole failure; the parcel, its headline.
+                    eprintln!("{source}: {error:#}");
                     if matches!(error, Failure::Refused(_)) {
-                        let until = Timestamp::now().as_second() + BACKOFF;
+                        let until = Timestamp::now().as_second() + PAUSE;
                         self.0.execute(
                             "INSERT INTO pause VALUES (?1, ?2)
                              ON CONFLICT(source) DO UPDATE SET until = excluded.until",
@@ -215,7 +272,7 @@ impl Book {
                         )?;
                         pauses.insert(source.to_owned(), until);
                     }
-                    faults.push((source, error));
+                    faults.push(error.to_string());
                 }
             }
         }
@@ -225,31 +282,28 @@ impl Book {
             .map(|(_, source)| pauses.get(source).copied())
             .collect::<Option<Vec<_>>>()
             .and_then(|pauses| pauses.into_iter().min());
-        if let Some(resume) = resume {
-            self.0.execute(
-                "UPDATE parcel SET next_check = MAX(next_check, ?2) WHERE id = ?1",
-                params![id, resume],
-            )?;
-        }
         if faults.is_empty() {
-            return Ok(false);
+            if let Some(resume) = resume {
+                self.0.execute(
+                    "UPDATE parcel SET next_check = MAX(next_check, ?2) WHERE id = ?1",
+                    params![id, resume],
+                )?;
+            }
+            return Ok(Checked::Paused(resume));
         }
         // Every source that failed is named: the last one alone can hide the carrier's own.
-        let told = |fault: fn(&Failure) -> String| {
-            faults
-                .iter()
-                .map(|(_, failure)| fault(failure))
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        self.0.execute(
-            "UPDATE parcel SET fault = ?2 WHERE id = ?1",
-            params![id, told(Failure::to_string)],
+        let fault = faults.join("; ");
+        let transaction = self.0.transaction()?;
+        transaction.execute(
+            "UPDATE parcel SET fault = ?2, retry = MIN(?3, COALESCE(retry * 2, ?4)) WHERE id = ?1",
+            params![id, fault, INTERVAL, RETRY],
         )?;
-        bail!(
-            "parcel saved, but tracking could not be updated: {}",
-            told(|failure| format!("{failure:#}"))
-        );
+        transaction.execute(
+            "UPDATE parcel SET next_check = MAX(?2 + retry, ?3) WHERE id = ?1",
+            params![id, Timestamp::now().as_second(), resume.unwrap_or(0)],
+        )?;
+        transaction.commit()?;
+        Ok(Checked::Failed(fault))
     }
 }
 

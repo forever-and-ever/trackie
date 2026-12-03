@@ -21,6 +21,7 @@ impl Selection {
 pub enum Decision {
     Stay,
     Close,
+    Check(i64),
     Remove(i64),
 }
 
@@ -29,6 +30,7 @@ pub fn draw(
     tracks: &[Tracked],
     selection: &mut Selection,
     removing: bool,
+    checking: Option<i64>,
     fault: Option<&str>,
 ) -> Decision {
     let response = Modal::new(Id::new("parcel-detail")).show(ui.ctx(), |ui| {
@@ -36,7 +38,7 @@ pub fn draw(
         match selection {
             Selection::Parcel(id) => {
                 if let Some(track) = tracks.iter().find(|track| track.parcel.id == *id) {
-                    show_parcel(ui, &track.parcel, removing, fault)
+                    show_parcel(ui, &track.parcel, removing, checking, fault)
                 } else {
                     Decision::Close
                 }
@@ -73,7 +75,13 @@ pub fn draw(
     response.inner
 }
 
-fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>) -> Decision {
+fn show_parcel(
+    ui: &mut Ui,
+    parcel: &Parcel,
+    removing: bool,
+    checking: Option<i64>,
+    fault: Option<&str>,
+) -> Decision {
     let title = ui.heading(&parcel.carrier.name);
     #[cfg(feature = "egui-test")]
     if ui.is_visible() {
@@ -132,21 +140,41 @@ fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>
     if let Some(fault) = fault {
         ui.colored_label(chrome::HOT, fault);
     }
-    let removal = ui.add_enabled(
-        !removing,
-        egui::Button::new(if removing {
-            "Removing…"
+    ui.horizontal(|ui| {
+        // A delivered parcel has nothing further to report. One check runs at a time.
+        let check = parcel
+            .history
+            .as_ref()
+            .is_none_or(|history| !history.delivered)
+            .then(|| {
+                ui.add_enabled(
+                    checking.is_none(),
+                    egui::Button::new(if checking == Some(parcel.id) {
+                        "Checking…"
+                    } else {
+                        "Check now"
+                    }),
+                )
+            });
+        let removal = ui.add_enabled(
+            !removing,
+            egui::Button::new(if removing {
+                "Removing…"
+            } else {
+                "Remove parcel"
+            }),
+        );
+        #[cfg(feature = "egui-test")]
+        if ui.is_visible() {
+            eternalist_apps::witness::anchor(ui, trackie_contract::REMOVE, removal.rect);
+        }
+        if removal.clicked() {
+            Decision::Remove(parcel.id)
+        } else if check.is_some_and(|check| check.clicked()) {
+            Decision::Check(parcel.id)
         } else {
-            "Remove parcel"
-        }),
-    );
-    #[cfg(feature = "egui-test")]
-    if ui.is_visible() {
-        eternalist_apps::witness::anchor(ui, trackie_contract::REMOVE, removal.rect);
-    }
-    if removal.clicked() {
-        Decision::Remove(parcel.id)
-    } else {
-        Decision::Stay
-    }
+            Decision::Stay
+        }
+    })
+    .inner
 }
