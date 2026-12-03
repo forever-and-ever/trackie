@@ -245,18 +245,9 @@ impl Registry {
             .into_iter()
             .map(|parcel| {
                 let trace = match (&self.places, &parcel.history) {
-                    (Places::Ready(gazetteer), Some(history)) => Trace::from_places(
-                        history
-                            .scans
-                            .iter()
-                            .filter_map(|scan| scan.place.as_deref())
-                            .filter_map(|place| gazetteer.locate(place)),
-                        history
-                            .destination
-                            .as_deref()
-                            .filter(|_| !history.delivered)
-                            .and_then(|place| gazetteer.locate(place)),
-                    ),
+                    (Places::Ready(gazetteer), Some(history)) => {
+                        Trace::of(history, |place| gazetteer.locate(place))
+                    }
                     _ => Trace::default(),
                 };
                 Tracked { parcel, trace }

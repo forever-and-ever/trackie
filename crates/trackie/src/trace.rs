@@ -1,12 +1,20 @@
-use egui::{Color32, Painter, Pos2, Stroke, vec2};
+use brass_poolrooms::chrome;
+use egui::{
+    Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, emath::Rot2, epaint::TextShape,
+    vec2,
+};
 use eternalist_cartography::{Frame, World};
 use geographiclib_rs::{Geodesic, GeodesicLine, InverseGeodesic, capability as cap};
-use trackie_engine::Place;
+use trackie_engine::{Expected, History, Place};
 
 const MAP_ERROR: f64 = 0.000_000_08;
 const DASH: f64 = 6.0;
 const PERIOD: f64 = 11.0;
 const DRIFT_POINTS_PER_SECOND: f64 = 4.0;
+const CAPTION_PAD: Vec2 = vec2(4.0, 2.0);
+/// Leg left bare past each end of a caption, clear of the pin and the destination mark.
+const CAPTION_CLEARANCE: f32 = 14.0;
+const CAPTION_LIFT: f32 = 3.0;
 pub const INK: Color32 = Color32::from_rgb(147, 57, 41);
 
 #[derive(Default)]
@@ -19,6 +27,8 @@ pub struct Trace {
 struct Inbound {
     to: World,
     vertices: Vec<[f64; 2]>,
+    /// The carrier's estimate in every wording worth showing, longest first.
+    captions: Vec<String>,
 }
 
 impl Inbound {
@@ -55,6 +65,75 @@ impl Inbound {
             ));
         }
         visible
+    }
+
+    /// Sets the longest caption that fits beside the middle of each visible copy of the leg.
+    fn caption(&self, painter: &Painter, frame: Frame, font: &FontId) -> Option<Rect> {
+        let ([first, .., last], false) = (self.vertices.as_slice(), self.captions.is_empty())
+        else {
+            return None;
+        };
+        let galleys: Vec<_> = self
+            .captions
+            .iter()
+            .map(|caption| painter.layout_no_wrap(caption.clone(), font.clone(), chrome::TEXT))
+            .collect();
+        let bounds = frame.world_bounds();
+        let scale = frame.world_points();
+        let mut plate = None;
+        for wrap in wraps(bounds[0], bounds[2], first[0], last[0]) {
+            let runs = || {
+                self.vertices.array_windows().filter_map(move |&[a, b]| {
+                    let pair = [[a[0] + wrap, a[1]], [b[0] + wrap, b[1]]];
+                    let (lo, hi) = clip(bounds, pair)?;
+                    let length = (hi - lo) * (b[0] - a[0]).hypot(b[1] - a[1]) * scale;
+                    Some((pair, lo, hi, length))
+                })
+            };
+            let visible: f64 = runs().map(|(.., length)| length).sum();
+            let Some((galley, half)) = galleys.iter().find_map(|galley| {
+                let half = galley.size() * 0.5 + CAPTION_PAD;
+                (visible >= f64::from(2.0 * (half.x + CAPTION_CLEARANCE))).then_some((galley, half))
+            }) else {
+                continue;
+            };
+            let reach = |mut ahead: f64| {
+                runs().find_map(|([a, b], lo, hi, length)| {
+                    if ahead >= length {
+                        ahead -= length;
+                        return None;
+                    }
+                    let t = (hi - lo).mul_add(ahead / length, lo);
+                    Some(frame.screen_at_raw([
+                        (b[0] - a[0]).mul_add(t, a[0]),
+                        (b[1] - a[1]).mul_add(t, a[1]),
+                    ]))
+                })
+            };
+            let middle = visible * 0.5;
+            let span = f64::from(half.x);
+            let (Some(a), Some(b)) = (reach(middle - span), reach(middle + span)) else {
+                continue;
+            };
+            // Lie along the chord under the caption, reading left to right either way.
+            let turn = Rot2::from_angle(if a.x <= b.x { b - a } else { a - b }.angle());
+            let center = a + (b - a) * 0.5 - turn * vec2(0.0, half.y + CAPTION_LIFT);
+            let corners: Vec<_> = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+                .into_iter()
+                .map(|[x, y]| center + turn * vec2(x * half.x, y * half.y))
+                .collect();
+            plate = Some(Rect::from_points(&corners));
+            painter.add(egui::Shape::convex_polygon(
+                corners,
+                chrome::PAGE,
+                Stroke::NONE,
+            ));
+            painter.add(
+                TextShape::new(center - galley.size() * 0.5, galley.clone(), chrome::TEXT)
+                    .with_angle_and_anchor(turn.angle(), Align2::CENTER_CENTER),
+            );
+        }
+        plate
     }
 }
 
@@ -146,21 +225,41 @@ fn dash(
 }
 
 impl Trace {
-    pub fn from_places(
-        places: impl IntoIterator<Item = Place>,
-        destination: Option<Place>,
-    ) -> Self {
-        let mut stops: Vec<_> = places.into_iter().filter_map(project).collect();
+    /// An undelivered parcel also gets the leg from its latest stop to its destination.
+    pub fn of(history: &History, locate: impl Fn(&str) -> Option<Place>) -> Self {
+        let locate = |place: &str| locate(place).and_then(project);
+        let mut stops: Vec<_> = history
+            .scans
+            .iter()
+            .filter_map(|scan| locate(scan.place.as_deref()?))
+            .collect();
         stops.dedup();
+        let captions = history.expected.as_ref().map_or_else(Vec::new, |expected| {
+            let day = Expected {
+                window: None,
+                ..expected.clone()
+            };
+            let mut captions = vec![expected.to_string(), day.to_string()];
+            captions.dedup();
+            captions
+        });
         let arcs = stops
             .array_windows()
             .filter_map(|&[a, b]| GeodesicPath::between(a, b))
             .collect();
+        let destination = history
+            .destination
+            .as_deref()
+            .filter(|_| !history.delivered);
         let inbound = stops
             .last()
-            .zip(destination.and_then(project))
+            .zip(destination.and_then(locate))
             .and_then(|(&from, to)| {
-                GeodesicPath::between(from, to).map(|vertices| Inbound { to, vertices })
+                GeodesicPath::between(from, to).map(|vertices| Inbound {
+                    to,
+                    vertices,
+                    captions,
+                })
             });
         Self {
             stops,
@@ -209,6 +308,13 @@ impl Trace {
         self.inbound
             .as_ref()
             .is_some_and(|leg| leg.paint(painter, frame, time))
+    }
+
+    /// Returns the bounds of a caption it painted.
+    pub fn paint_expected(&self, painter: &Painter, frame: Frame, font: &FontId) -> Option<Rect> {
+        self.inbound
+            .as_ref()
+            .and_then(|leg| leg.caption(painter, frame, font))
     }
 }
 

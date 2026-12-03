@@ -4,8 +4,6 @@ use std::fs::write;
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use trackie_contract::destination;
-use trackie_contract::first_stop;
 
 use anyhow::{Context as _, Result, ensure};
 use egui_tester::{
@@ -14,10 +12,12 @@ use egui_tester::{
 use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
 use trackie_contract::{
-    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE, pin,
+    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE,
+    destination, expected, first_stop, pin,
 };
 use trackie_engine::{
-    Book, Carrier, Failure, History, Provider, Scan, Sources, TrackingNumber, When, register,
+    Book, Carrier, Expected, Failure, History, Provider, Scan, Sources, TrackingNumber, When,
+    register,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -90,6 +90,16 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     let departed = settled_anchor(&mut probe, &app, &first_stop(second_id))?;
     let arrival = settled_anchor(&mut probe, &app, &destination(second_id))?;
     let drifted = verify_trail(&session, &canvas, &second_pin, &departed, &arrival)?;
+    let estimate = settled_anchor(&mut probe, &app, &expected(second_id))?;
+    let plate = drifted
+        .crop(PixelRegion::anchor(&estimate))?
+        .rgba()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|rgb| rgb[..3].iter().all(|&channel| channel <= 24))
+        .count();
+    ensure!(plate >= 200, "no plate carrying the expected arrival");
     if let Some(artifacts) = artifacts {
         canvas.save_png(artifacts.join("parcels.png"))?;
         drifted.save_png(artifacts.join("parcels-drift.png"))?;
@@ -583,7 +593,14 @@ fn history(
         status: latest.to_owned(),
         detail: None,
         delivered,
-        expected: None,
+        expected: destination
+            .map(|_| -> Result<_> {
+                Ok(Expected {
+                    day: "2025-12-06".parse()?,
+                    window: Some("6:00 P.M. - 8:00 P.M.".to_owned()),
+                })
+            })
+            .transpose()?,
         origin: None,
         destination: destination.map(str::to_owned),
         scans: vec![

@@ -152,6 +152,20 @@ impl Canvas {
         }
         self.map.paint_lettering(&painter, frame);
         self.scale.paint(&painter, frame, ScaleStyle::Outlined);
+        let font = plate_font(ui.ctx());
+        for track in tracks {
+            let plate = track.trace.paint_expected(&painter, frame, &font);
+            #[cfg(feature = "egui-test")]
+            if let Some(plate) = plate {
+                eternalist_apps::witness::rect(
+                    ui.ctx(),
+                    trackie_contract::expected(track.parcel.id),
+                    plate,
+                );
+            }
+            #[cfg(not(feature = "egui-test"))]
+            let _ = plate;
+        }
         let mut presentation = markers(ui, frame, tracks);
         let map_fault = match self.map.archive_state() {
             ArchiveState::Pending => {
@@ -301,9 +315,14 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
     }
 }
 
+/// The lettering of every dark plate set over the map.
+fn plate_font(ctx: &egui::Context) -> egui::FontId {
+    chrome::spatial_font(ctx, 12.0, egui::FontFamily::Monospace)
+}
+
 fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
     let painter = ui.painter_at(sheet);
-    let font = chrome::spatial_font(ui.ctx(), 12.0, egui::FontFamily::Monospace);
+    let font = plate_font(ui.ctx());
     let mut occupied: Vec<_> = pins
         .iter()
         .map(|pin| pin.die().grip().expand(1.0))

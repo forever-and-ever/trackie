@@ -133,6 +133,16 @@ pub struct Expected {
     pub window: Option<String>,
 }
 
+impl Display for Expected {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.day.strftime("%a %Y-%m-%d"))?;
+        match &self.window {
+            Some(window) => write!(formatter, ", {window}"),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct History {
     pub source: String,

@@ -31,6 +31,11 @@ pub fn destination(id: i64) -> String {
 }
 
 #[cfg(feature = "observe")]
+pub fn expected(id: i64) -> String {
+    format!("trackie.expected/{id}")
+}
+
+#[cfg(feature = "observe")]
 pub fn tracking_label(id: i64) -> String {
     format!("trackie.tracking-label/{id}")
 }

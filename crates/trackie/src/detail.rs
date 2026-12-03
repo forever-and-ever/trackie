@@ -1,6 +1,6 @@
 use brass_poolrooms::chrome;
 use egui::{Id, Modal, ScrollArea, Ui};
-use trackie_engine::{Expected, Parcel, When};
+use trackie_engine::{Parcel, When};
 
 use crate::bookkeeper::Tracked;
 
@@ -85,12 +85,8 @@ fn show_parcel(ui: &mut Ui, parcel: &Parcel, removing: bool, fault: Option<&str>
 
     if let Some(history) = &parcel.history {
         ui.strong(&history.status);
-        if let Some(Expected { day, window }) = &history.expected {
-            let day = day.strftime("%a %Y-%m-%d");
-            ui.label(match window {
-                Some(window) => format!("Expected {day}, {window}"),
-                None => format!("Expected {day}"),
-            });
+        if let Some(expected) = &history.expected {
+            ui.label(format!("Expected {expected}"));
         }
         if let Some(origin) = &history.origin {
             ui.label(format!("From {origin}"));
