@@ -12,9 +12,7 @@ remain available from the map's upper-right control.
 
 While Trackie is running, it checks undelivered parcels at intervals of at
 least four hours. A source that refuses is not asked again for 24 hours; the
-other sources stay in use. The carriers' terms restrict automated access to
-their sites: Trackie asks about a parcel once per check and never answers a
-challenge.
+other sources stay in use.
 Closing the window keeps tracking active only if a desktop tray icon is
 available; choose **Quit Trackie** there to exit.
 
