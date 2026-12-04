@@ -25,7 +25,9 @@ const DRIFT_TICK: Duration = Duration::from_millis(125);
 pub struct Canvas {
     map: Basemap,
     camera: Camera,
-    prior_rect: Option<Rect>,
+    /// The sheet and zoom the reader last chose. A smaller sheet, such as one a soft keyboard
+    /// leaves, shows the same extent from further out; the sheet's return restores the zoom.
+    basis: Option<(Rect, Zoom)>,
     follow: bool,
     refit: bool,
     scale: ScaleBar,
@@ -51,7 +53,7 @@ impl Canvas {
         Self {
             map,
             camera: Camera::WORLD,
-            prior_rect: None,
+            basis: None,
             follow: true,
             refit: true,
             scale: ScaleBar::default(),
@@ -80,8 +82,16 @@ impl Canvas {
         let rect = ui.max_rect();
         let response = ui.interact(rect, Id::new("trackie-map"), Sense::CLICK | Sense::DRAG);
         let envelope = ENVELOPE.vertical_span(rect.height(), 1.0);
-        if let Some(prior) = self.prior_rect.replace(rect) {
-            self.camera = self.camera.preserve_visible_extent(prior, rect, envelope);
+        match self.basis {
+            Some((sheet, _)) if self.follow && sheet != rect => self.refit = true,
+            Some((sheet, zoom)) if !self.follow => {
+                self.camera = Camera {
+                    zoom,
+                    ..self.camera
+                }
+                .preserve_visible_extent(sheet, rect, envelope);
+            }
+            _ => {}
         }
         if self.refit {
             let fit_envelope = Envelope::between(
@@ -94,6 +104,7 @@ impl Canvas {
                 fit_envelope,
             );
             self.refit = false;
+            self.basis = Some((rect, self.camera.zoom));
         }
 
         // The first drag pass can also contain motion from before the press.
@@ -118,9 +129,11 @@ impl Canvas {
                     envelope,
                 );
                 self.follow = false;
+                self.basis = Some((rect, self.camera.zoom));
             } else if wheel != 0.0 {
                 self.camera = self.camera.wheel(rect, pointer, wheel, envelope);
                 self.follow = false;
+                self.basis = Some((rect, self.camera.zoom));
             }
         }
 
