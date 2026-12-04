@@ -16,6 +16,8 @@ const LINE: f32 = 1.6;
 /// Perpendicular distance between the rules of the hatching, and their width.
 const PITCH: f32 = 2.0;
 const RULE: f32 = 0.8;
+/// The size of every word set beside a symbol: its fields, its count, its name in the key.
+pub const LETTERING: f32 = 12.0;
 
 pub struct Symbol {
     pub at: Pos2,
@@ -199,7 +201,7 @@ impl Symbol {
                 pos2(center.x + 2.0, frame.top() - 7.0),
                 Align2::CENTER_BOTTOM,
                 count.to_string(),
-                chrome::spatial_font(painter.ctx(), 11.0, FontFamily::Monospace),
+                chrome::spatial_font(painter.ctx(), LETTERING, FontFamily::Monospace),
                 chrome::PAGE,
             );
         }
@@ -222,7 +224,7 @@ const ROW: f32 = 34.0;
 
 /// Paints the key to the symbols in the sheet's upper-left corner, where the sheet has room.
 pub fn legend(painter: &Painter, sheet: Rect) {
-    let font = chrome::spatial_font(painter.ctx(), 10.0, FontFamily::Monospace);
+    let font = chrome::spatial_font(painter.ctx(), LETTERING, FontFamily::Monospace);
     let names: Vec<_> = KEY
         .iter()
         .map(|(_, name)| painter.layout_no_wrap((*name).to_owned(), font.clone(), chrome::PAGE))

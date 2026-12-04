@@ -334,7 +334,7 @@ fn designation(name: &str) -> String {
 /// lower left, the expected day at its upper left.
 fn amplifiers(ui: &Ui, sheet: Rect, tracks: &[Tracked], plots: &[Plot]) {
     let painter = ui.painter_at(sheet);
-    let font = chrome::spatial_font(ui.ctx(), 10.0, egui::FontFamily::Monospace);
+    let font = chrome::spatial_font(ui.ctx(), symbol::LETTERING, egui::FontFamily::Monospace);
     let line = font.size + 2.0;
     let [r, g, b] = Intaglio::PAPER;
     let paper = Color32::from_rgb(r, g, b).gamma_multiply(0.85);
