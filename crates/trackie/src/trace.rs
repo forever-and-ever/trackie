@@ -12,8 +12,8 @@ const DASH: f64 = 6.0;
 const PERIOD: f64 = 11.0;
 const DRIFT_POINTS_PER_SECOND: f64 = 4.0;
 const CAPTION_PAD: Vec2 = vec2(4.0, 2.0);
-/// Leg left bare past each end of a caption, clear of the pin and the destination mark.
-const CAPTION_CLEARANCE: f32 = 14.0;
+/// Leg left bare past each end of a caption, clear of the plot and the destination mark.
+const CAPTION_CLEARANCE: f32 = 20.0;
 const CAPTION_LIFT: f32 = 3.0;
 /// Harsh, saturated inks, as plots on a situation board.
 const PALETTE: [Color32; 5] = [
@@ -285,6 +285,10 @@ impl Trace {
         self.stops.iter().copied().chain(self.destination())
     }
 
+    pub fn ink(&self) -> Color32 {
+        self.ink
+    }
+
     pub fn stops(&self) -> &[World] {
         &self.stops
     }
@@ -306,7 +310,9 @@ impl Trace {
     }
 
     pub fn paint_stops(&self, painter: &Painter, frame: Frame) {
-        for &stop in &self.stops {
+        // The latest stop carries the parcel's symbol instead.
+        let past = self.stops.split_last().map_or(&[][..], |(_, past)| past);
+        for &stop in past {
             for point in wrapped_mark(frame, stop, 6.0) {
                 // Apex down, centroid on the stop.
                 let tips = [vec2(-4.8, -2.8), vec2(4.8, -2.8), vec2(0.0, 5.6)];

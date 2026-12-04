@@ -2,6 +2,7 @@ mod book;
 mod gazetteer;
 #[cfg(unix)]
 mod periscope;
+mod posture;
 mod radar;
 
 use std::fmt::{Display, Formatter};
@@ -15,6 +16,7 @@ use trackie_contract::PRODUCT_IDENTIFIER;
 
 pub use book::Book;
 pub use gazetteer::{Gazetteer, Place};
+pub use posture::Posture;
 
 #[cfg(unix)]
 use crate::periscope::Periscope;

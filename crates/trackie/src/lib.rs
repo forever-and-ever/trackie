@@ -5,6 +5,7 @@ mod detail;
 mod entry;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod presence;
+mod symbol;
 mod trace;
 
 use std::time::Instant;
@@ -64,7 +65,7 @@ struct Tracker {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     presence: Option<Presence>,
     #[cfg(feature = "egui-test")]
-    pins: usize,
+    plots: usize,
 }
 
 impl Tracker {
@@ -108,7 +109,7 @@ impl Tracker {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             presence,
             #[cfg(feature = "egui-test")]
-            pins: 0,
+            plots: 0,
         })
     }
 
@@ -201,14 +202,14 @@ impl NativeApp for Tracker {
                 .as_ref()
                 .and_then(|set| set.geocoding_fault.as_deref())
         });
-        let canvas::Presentation { selected, pins } =
+        let canvas::Presentation { selected, plots } =
             self.canvas.draw(ui, tracks, &mut self.wait, notice);
         #[cfg(feature = "egui-test")]
         {
-            self.pins = pins;
+            self.plots = plots;
         }
         #[cfg(not(feature = "egui-test"))]
-        let _ = pins;
+        let _ = plots;
         match &self.projection {
             Some(set) if set.tracks.is_empty() => commands::empty_hint(ui),
             Some(set) if set.due > 0 => commands::checking(ui, set.due),
@@ -326,7 +327,7 @@ impl NativeApp for Tracker {
     fn observe(&self, _: bool) -> Self::Observation {
         trackie_contract::Observation {
             parcels: self.projection.as_ref().map_or(0, |set| set.tracks.len()),
-            pins: self.pins,
+            plots: self.plots,
             popup: self.selected.is_some(),
         }
     }

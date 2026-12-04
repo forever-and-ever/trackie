@@ -61,6 +61,11 @@ const MAP: &[GuideGesture] = &[
         "Triangles mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
         &[],
     ),
+    GuideGesture::new(
+        "Read the symbols",
+        "Bar on top: at a facility. Wheels: in transit. Crossed, on wheels: out for delivery. Arched: in flight. Dashed: awaiting the item. CUS: in customs. On a staff: delivered. Diamond: needs your attention.",
+        &[],
+    ),
     GuideGesture::new("Pan map", "Drag the map to move it.", &[]),
     GuideGesture::new("Zoom map", "Scroll over the map to zoom.", &[]),
     GuideGesture::new("Zoom map", "Pinch to zoom around your fingers.", &[]).cued("PINCH"),
@@ -71,12 +76,12 @@ const MAP: &[GuideGesture] = &[
     ),
     GuideGesture::new(
         "Open parcel details",
-        "Select its pin, or choose Parcels without a location to find it by number.",
+        "Select its symbol, or choose Parcels without a location to find it by number.",
         &[],
     ),
     GuideGesture::new(
-        "Show tracking numbers",
-        "Hold Alt (Option on Mac) to show numbers on the map. Select a linked number to open the carrier’s tracking page.",
+        "Show symbol fields",
+        "Hold Alt (Option on Mac) to set each symbol’s tracking number, carrier and expected day beside it. Select a number to open the carrier’s tracking page.",
         &[],
     ),
 ];

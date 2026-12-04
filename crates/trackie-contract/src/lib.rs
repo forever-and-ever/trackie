@@ -16,8 +16,8 @@ pub const ADD_FAULT: &str = "trackie.add.fault";
 #[cfg(feature = "observe")]
 pub const GUIDE: &str = "trackie.guide";
 
-pub fn pin(id: i64) -> String {
-    format!("trackie.pin/{id}")
+pub fn plot(id: i64) -> String {
+    format!("trackie.plot/{id}")
 }
 
 #[cfg(feature = "observe")]
@@ -44,6 +44,6 @@ pub fn tracking_label(id: i64) -> String {
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct Observation {
     pub parcels: usize,
-    pub pins: usize,
+    pub plots: usize,
     pub popup: bool,
 }

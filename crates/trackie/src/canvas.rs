@@ -1,13 +1,15 @@
 use std::time::{Duration, Instant};
 
-use brass_poolrooms::chrome::{self, ForgePin, MechanismSize};
-use egui::{Area, Color32, Frame as Card, Id, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use brass_poolrooms::chrome;
+use egui::{
+    Align2, Area, Color32, Frame as Card, Id, Order, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2,
+};
 use eternalist_apps::{Capabilities, LivingWait};
 use eternalist_cartography::{
-    ArchiveState, Basemap, Camera, Envelope, Frame, ScaleBar, ScaleStyle, Zoom,
+    ArchiveState, Basemap, Camera, Envelope, Frame, Intaglio, ScaleBar, ScaleStyle, Zoom,
 };
 
-use crate::{bookkeeper::Tracked, detail::Selection};
+use crate::{bookkeeper::Tracked, detail::Selection, symbol::Symbol};
 
 pub const ENVELOPE: Envelope = match Envelope::new(1.0, 14.85) {
     Some(envelope) => envelope,
@@ -27,18 +29,15 @@ pub struct Canvas {
 
 pub struct Presentation {
     pub selected: Option<Selection>,
-    pub pins: usize,
+    pub plots: usize,
 }
 
-struct Pin {
-    at: Pos2,
+/// Parcels whose latest stops fall within this many points share one symbol.
+const CLUSTER: f32 = 22.0;
+
+struct Plot {
+    symbol: Symbol,
     tracks: Vec<usize>,
-}
-
-impl Pin {
-    fn die(&self) -> ForgePin {
-        ForgePin::new(self.at).size(MechanismSize::Medium)
-    }
 }
 
 impl Canvas {
@@ -147,21 +146,26 @@ impl Canvas {
         }
         self.map.paint_lettering(&painter, frame);
         self.scale.paint(&painter, frame, ScaleStyle::Outlined);
-        let font = plate_font(ui.ctx());
-        for track in tracks {
-            let plate = track.trace.paint_expected(&painter, frame, &font);
-            #[cfg(feature = "egui-test")]
-            if let Some(plate) = plate {
-                eternalist_apps::witness::rect(
-                    ui.ctx(),
-                    trackie_contract::expected(track.parcel.id),
-                    plate,
-                );
+        // Held Alt sets the symbols' fields, the expected day among them, where captions lie.
+        let amplified = Capabilities::of(ui.ctx()).keyboard
+            && ui.input(|input| input.focused && input.modifiers.alt);
+        if !amplified {
+            let font = chrome::spatial_font(ui.ctx(), 12.0, egui::FontFamily::Monospace);
+            for track in tracks {
+                let plate = track.trace.paint_expected(&painter, frame, &font);
+                #[cfg(feature = "egui-test")]
+                if let Some(plate) = plate {
+                    eternalist_apps::witness::rect(
+                        ui.ctx(),
+                        trackie_contract::expected(track.parcel.id),
+                        plate,
+                    );
+                }
+                #[cfg(not(feature = "egui-test"))]
+                let _ = plate;
             }
-            #[cfg(not(feature = "egui-test"))]
-            let _ = plate;
         }
-        let mut presentation = markers(ui, frame, tracks);
+        let mut presentation = markers(ui, frame, tracks, amplified);
         let map_fault = match self.map.archive_state() {
             ArchiveState::Pending => {
                 wait.bouncer_with(ui, rect, "Preparing map");
@@ -195,7 +199,7 @@ impl Canvas {
         let mut selection = None;
         Area::new(Id::new("trackie-map-tools"))
             .order(Order::Foreground)
-            .anchor(egui::Align2::RIGHT_TOP, vec2(-10.0, 10.0))
+            .anchor(Align2::RIGHT_TOP, vec2(-10.0, 10.0))
             .constrain_to(rect)
             .show(ui.ctx(), |ui| {
                 Card::popup(ui.style()).show(ui, |ui| {
@@ -240,24 +244,29 @@ fn record_track_marks(ui: &Ui, frame: Frame, track: &Tracked) {
     }
 }
 
-fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
-    let mut grouped: Vec<Pin> = Vec::new();
+fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked], amplified: bool) -> Presentation {
+    let mut grouped: Vec<Plot> = Vec::new();
     for (index, track) in tracks.iter().enumerate() {
-        let Some(&world) = track.trace.stops().last() else {
+        let (Some(&world), Some(history)) = (track.trace.stops().last(), &track.parcel.history)
+        else {
             continue;
         };
         let at = frame.screen_at(world);
-        if !frame.rect.expand(18.0).contains(at) {
+        if !frame.rect.expand(40.0).contains(at) {
             continue;
         }
-        if let Some(pin) = grouped
+        if let Some(plot) = grouped
             .iter_mut()
-            .find(|pin| pin.at.distance_sq(at) <= 15.0 * 15.0)
+            .find(|plot| plot.symbol.at.distance_sq(at) <= CLUSTER * CLUSTER)
         {
-            pin.tracks.push(index);
+            plot.tracks.push(index);
         } else {
-            grouped.push(Pin {
-                at,
+            grouped.push(Plot {
+                symbol: Symbol {
+                    at,
+                    posture: history.posture(),
+                    ink: track.trace.ink(),
+                },
                 tracks: vec![index],
             });
         }
@@ -267,27 +276,19 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
     for group in &grouped {
         let nearby = &group.tracks;
         let first = &tracks[nearby[0]].parcel;
-        let pin = group.die();
-        let rect = pin.grip().intersect(frame.rect);
+        let rect = group.symbol.grip().intersect(frame.rect);
         if !rect.is_positive() {
             continue;
         }
         let response = ui.interact(rect, Id::new(("parcel", first.id)), Sense::click());
-        pin.paint(ui.painter(), response.hovered());
-        if nearby.len() > 1 {
-            ui.painter().text(
-                rect.center() + vec2(11.0, -6.0),
-                egui::Align2::CENTER_CENTER,
-                nearby.len().to_string(),
-                egui::FontId::proportional(12.0),
-                chrome::PAGE,
-            );
-        }
+        group
+            .symbol
+            .paint(ui.painter(), response.hovered(), nearby.len());
         #[cfg(feature = "egui-test")]
         for &index in nearby {
             eternalist_apps::witness::anchor(
                 ui,
-                trackie_contract::pin(tracks[index].parcel.id),
+                trackie_contract::plot(tracks[index].parcel.id),
                 rect,
             );
         }
@@ -300,76 +301,94 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
             ));
         }
     }
-    if Capabilities::of(ui.ctx()).keyboard && ui.input(|input| input.focused && input.modifiers.alt)
-    {
-        tracking_labels(ui, frame.rect, tracks, &grouped);
+    if amplified {
+        amplifiers(ui, frame.rect, tracks, &grouped);
     }
     Presentation {
         selected,
-        pins: grouped.len(),
+        plots: grouped.len(),
     }
 }
 
-/// The lettering of every dark plate set over the map.
-fn plate_font(ctx: &egui::Context) -> egui::FontId {
-    chrome::spatial_font(ctx, 12.0, egui::FontFamily::Monospace)
+/// A carrier's name as a unit designation: its initials where it runs to three words.
+fn designation(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    if words.len() < 3 {
+        return name.to_uppercase();
+    }
+    words
+        .iter()
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
-fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
+/// Sets each symbol's amplifier fields: the tracking numbers to its right, the carrier at its
+/// lower left, the expected day at its upper left.
+fn amplifiers(ui: &Ui, sheet: Rect, tracks: &[Tracked], plots: &[Plot]) {
     let painter = ui.painter_at(sheet);
-    let font = plate_font(ui.ctx());
-    let mut occupied: Vec<_> = pins
-        .iter()
-        .map(|pin| pin.die().grip().expand(1.0))
-        .collect();
-    for pin in pins {
-        let grip = pin.die().grip();
+    let font = chrome::spatial_font(ui.ctx(), 10.0, egui::FontFamily::Monospace);
+    let line = font.size + 2.0;
+    let [r, g, b] = Intaglio::PAPER;
+    let paper = Color32::from_rgb(r, g, b).gamma_multiply(0.85);
+    let mut occupied: Vec<_> = plots.iter().map(|plot| plot.symbol.grip()).collect();
+    // A field that would leave the sheet or cover a symbol or another field is left out.
+    let mut field = |anchor: Align2, at: Pos2, text: String| {
+        let galley = painter.layout_no_wrap(text, font.clone(), chrome::PAGE);
+        let rect = anchor.anchor_size(at, galley.size());
+        if !sheet.contains_rect(rect) || occupied.iter().any(|prior| prior.intersects(rect)) {
+            return None;
+        }
+        occupied.push(rect);
+        painter.rect_filled(rect.expand2(vec2(2.0, 0.0)), 0.0, paper);
+        Some((rect, galley))
+    };
+    for plot in plots {
+        let grip = plot.symbol.grip();
         if !sheet.intersects(grip) {
             continue;
         }
-        let mut above = grip.top() - 2.0;
-        let mut below = grip.bottom() + 2.0;
-        for &index in &pin.tracks {
-            let parcel = &tracks[index].parcel;
-            let galley = painter.layout_no_wrap(
-                parcel.number.as_str().to_owned(),
-                font.clone(),
-                Color32::PLACEHOLDER,
-            );
-            let size = galley.size() + vec2(8.0, 4.0);
-            if size.x > sheet.width() {
+        let parcels: Vec<_> = plot
+            .tracks
+            .iter()
+            .map(|&index| &tracks[index].parcel)
+            .collect();
+        let mut carriers: Vec<_> = parcels
+            .iter()
+            .map(|parcel| designation(&parcel.carrier.name))
+            .collect();
+        carriers.dedup();
+        let left = grip.left() - 1.0;
+        if let Some((rect, galley)) = field(
+            Align2::RIGHT_TOP,
+            pos2(left, grip.bottom() - 7.0),
+            carriers.join("/"),
+        ) {
+            painter.galley(rect.min, galley, chrome::PAGE);
+        }
+        if let [parcel] = parcels[..]
+            && let Some(expected) = parcel
+                .history
+                .as_ref()
+                .and_then(|history| history.expected.as_ref())
+            && let Some((rect, galley)) = field(
+                Align2::RIGHT_BOTTOM,
+                pos2(left, grip.top() + 7.0),
+                expected.day.strftime("%d%b%y").to_string().to_uppercase(),
+            )
+        {
+            painter.galley(rect.min, galley, chrome::PAGE);
+        }
+        let mut top = grip.center().y - parcels.iter().map(|_| line).sum::<f32>() * 0.5;
+        for parcel in parcels {
+            let at = pos2(grip.right() + 1.0, top);
+            top += line;
+            let Some((rect, galley)) =
+                field(Align2::LEFT_TOP, at, parcel.number.as_str().to_owned())
+            else {
                 continue;
-            }
-            let x = grip.center().x;
-            // Center the number if it fits; try aligning either end before moving below the pin.
-            let available = |top: f32| {
-                [x - size.x * 0.5, x, x - size.x]
-                    .into_iter()
-                    .map(|left| {
-                        let left = left.clamp(sheet.left(), sheet.right() - size.x);
-                        Rect::from_min_size(egui::pos2(left, top), size)
-                    })
-                    .find(|rect| {
-                        sheet.contains_rect(*rect)
-                            && !occupied.iter().any(|prior| prior.intersects(*rect))
-                    })
             };
-            let rect = if let Some(rect) = available(above - size.y) {
-                above = rect.top() - 1.0;
-                rect
-            } else if let Some(rect) = available(below) {
-                below = rect.bottom() + 1.0;
-                rect
-            } else {
-                continue;
-            };
-            occupied.push(rect);
             let mut underline = Stroke::NONE;
-            let ink = if parcel.carrier.tracking_url.is_some() {
-                chrome::HOT
-            } else {
-                chrome::TEXT
-            };
             if let Some(url) = &parcel.carrier.tracking_url {
                 // Claim dragging too, so a slip starting on the link cannot pan the map.
                 let link = ui.interact(
@@ -385,7 +404,7 @@ fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
                     )
                 });
                 if link.hovered() || link.has_focus() {
-                    underline = Stroke::new(1.0, ink);
+                    underline = Stroke::new(1.0, chrome::PAGE);
                 }
                 if link.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -394,9 +413,10 @@ fn tracking_labels(ui: &Ui, sheet: Rect, tracks: &[Tracked], pins: &[Pin]) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             }
-            painter.rect_filled(rect, 0.0, chrome::PAGE);
-            let pos = rect.min + vec2(4.0, 2.0);
-            painter.add(egui::epaint::TextShape::new(pos, galley, ink).with_underline(underline));
+            painter.add(
+                egui::epaint::TextShape::new(rect.min, galley, chrome::PAGE)
+                    .with_underline(underline),
+            );
             #[cfg(feature = "egui-test")]
             eternalist_apps::witness::rect(
                 ui.ctx(),

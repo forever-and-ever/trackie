@@ -13,7 +13,7 @@ use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
 use trackie_contract::{
     ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE,
-    destination, expected, first_stop, pin,
+    destination, expected, first_stop, plot,
 };
 use trackie_engine::{
     Book, Carrier, Expected, Failure, History, Provider, Scan, Sources, TrackingNumber, When,
@@ -73,23 +73,23 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
 
     register_fixture(testbed, FIRST)?;
     probe.wait(&app, BOOT, "initial parcel on map", |frame| {
-        frame.state.pins == 1
+        frame.state.plots == 1
     })?;
     let first_id = assert_book(testbed, &[FIRST])?[0];
-    let first_pin = settled_anchor(&mut probe, &app, &pin(first_id))?;
-    require_pin_pixels(&session.capture()?, PixelRegion::anchor(&first_pin))?;
+    let first_plot = settled_anchor(&mut probe, &app, &plot(first_id))?;
+    require_plot_pixels(&session.capture()?, PixelRegion::anchor(&first_plot))?;
 
     register_fixture(testbed, SECOND)?;
     probe.wait(&app, WAIT, "second parcel on running map", |frame| {
-        frame.state.pins == 2
+        frame.state.plots == 2
     })?;
     let second_id = assert_book(testbed, &[FIRST, SECOND])?[1];
-    let second_pin = settled_anchor(&mut probe, &app, &pin(second_id))?;
+    let second_plot = settled_anchor(&mut probe, &app, &plot(second_id))?;
     let canvas = session.capture()?;
-    require_pin_pixels(&canvas, PixelRegion::anchor(&second_pin))?;
+    require_plot_pixels(&canvas, PixelRegion::anchor(&second_plot))?;
     let departed = settled_anchor(&mut probe, &app, &first_stop(second_id))?;
     let arrival = settled_anchor(&mut probe, &app, &destination(second_id))?;
-    let drifted = verify_trail(&session, &canvas, &second_pin, &departed, &arrival)?;
+    let drifted = verify_trail(&session, &canvas, &second_plot, &departed, &arrival)?;
     let estimate = settled_anchor(&mut probe, &app, &expected(second_id))?;
     let plate = drifted
         .crop(PixelRegion::anchor(&estimate))?
@@ -107,7 +107,7 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     verify_tracking_label(
         testbed, &app, &session, &mut probe, &drifted, first_id, artifacts,
     )?;
-    let (x, y) = second_pin.center();
+    let (x, y) = second_plot.center();
     let _ = session.click(x, y, Button::Primary)?;
     let title = settled_anchor(&mut probe, &app, POPUP)?;
     let popup =
@@ -130,12 +130,12 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     let session = testbed.x11_session(&restart, WindowQuery::title_exact(PRODUCT_NAME), BOOT)?;
     session.focus()?;
     let mut probe: Probe<Observation> = restart.witness()?.typed();
-    let second_target = pin(second_id);
+    let second_target = plot(second_id);
     probe.wait_anchor(&restart, &second_target, BOOT)?;
     // The first presented witness can reach us before X11 shows its pixels.
-    let second_pin = settled_anchor(&mut probe, &restart, &second_target)?;
-    require_pin_pixels(&session.capture()?, PixelRegion::anchor(&second_pin))?;
-    let (x, y) = second_pin.center();
+    let second_plot = settled_anchor(&mut probe, &restart, &second_target)?;
+    require_plot_pixels(&session.capture()?, PixelRegion::anchor(&second_plot))?;
+    let (x, y) = second_plot.center();
     let _ = session.click(x, y, Button::Primary)?;
     let remove = settled_anchor(&mut probe, &restart, REMOVE)?;
     let (x, y) = remove.center();
@@ -170,8 +170,8 @@ fn verify_tracking_label(
         labelled.save_png(artifacts.join("tracking-labels.png"))?;
     }
 
-    let pin = pin(parcel);
-    let location = settled_anchor(probe, app, &pin)?.center();
+    let plot = plot(parcel);
+    let location = settled_anchor(probe, app, &plot)?.center();
     let (x, y) = label.center();
     let click = session.click(x, y, Button::Primary)?;
     let url = format!("https://wwwapps.ups.com/WebTracking/track?track=yes&trackNums={FIRST}\n");
@@ -187,7 +187,7 @@ fn verify_tracking_label(
     ensure!(!after.state.popup, "tracking link opened parcel details");
     ensure!(
         after
-            .anchor(&pin)
+            .anchor(&plot)
             .is_some_and(|anchor| anchor.center() == location),
         "tracking link panned the map"
     );
@@ -282,9 +282,9 @@ fn verify_activation(
         "relaunch did not restore exactly the original window from the tray"
     );
     probe.wait_fresh(app, WAIT)?;
-    let marker = settled_anchor(probe, app, &pin(parcel))?;
+    let marker = settled_anchor(probe, app, &plot(parcel))?;
     let restored = session.capture()?;
-    require_pin_pixels(&restored, PixelRegion::anchor(&marker))?;
+    require_plot_pixels(&restored, PixelRegion::anchor(&marker))?;
     if let Some(artifacts) = artifacts {
         restored.save_png(artifacts.join("relaunch-restored.png"))?;
     }
@@ -430,7 +430,7 @@ fn assert_book(testbed: &Testbed, expected: &[&str]) -> Result<Vec<i64>> {
     Ok(parcels.iter().map(|parcel| parcel.id).collect())
 }
 
-fn require_pin_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Result<()> {
+fn require_plot_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Result<()> {
     let crop = frame.crop(region)?;
     let varied = crop
         .rgba()
@@ -452,7 +452,7 @@ fn require_pin_pixels(frame: &egui_tester::Frame, region: PixelRegion) -> Result
 fn verify_trail(
     session: &X11Session<'_, '_>,
     canvas: &egui_tester::Frame,
-    pin: &egui_tester::Anchor,
+    plot: &egui_tester::Anchor,
     stop: &egui_tester::Anchor,
     arrival: &egui_tester::Anchor,
 ) -> Result<egui_tester::Frame> {
@@ -484,9 +484,9 @@ fn verify_trail(
     );
 
     let (x, y) = arrival.center();
-    let (pin_x, pin_y) = pin.center();
-    let mid_x = i32::midpoint(i32::from(x), i32::from(pin_x));
-    let mid_y = i32::midpoint(i32::from(y), i32::from(pin_y));
+    let (plot_x, plot_y) = plot.center();
+    let mid_x = i32::midpoint(i32::from(x), i32::from(plot_x));
+    let mid_y = i32::midpoint(i32::from(y), i32::from(plot_y));
     let route = PixelRegion::new(mid_x - 20, mid_y - 10, mid_x + 20, mid_y + 24);
     ensure!(
         ink(canvas, route, 16)? >= 10,
