@@ -10,6 +10,7 @@ use eternalist_apps::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Edict {
     AddParcel,
+    CheckAll,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,14 +32,28 @@ const ADD: [Shortcut; 1] = [Shortcut::new(
     ShortcutModifiers::NONE,
     ShortcutKey::Character('A'),
 )];
-const EDICTS: [CommandSpec<Edict, Context>; 1] = [CommandSpec::new(
-    Edict::AddParcel,
-    "parcel.add",
-    "Add parcel",
-    CommandScope::Context(Context::Parcels),
-)
-.with_detail("Track a parcel by its tracking number.")
-.with_default_shortcuts(&ADD)];
+const CHECK_ALL: [Shortcut; 1] = [Shortcut::new(
+    ShortcutModifiers::PRIMARY,
+    ShortcutKey::Character('R'),
+)];
+const EDICTS: [CommandSpec<Edict, Context>; 2] = [
+    CommandSpec::new(
+        Edict::AddParcel,
+        "parcel.add",
+        "Add parcel",
+        CommandScope::Context(Context::Parcels),
+    )
+    .with_detail("Track a parcel by its tracking number.")
+    .with_default_shortcuts(&ADD),
+    CommandSpec::new(
+        Edict::CheckAll,
+        "parcel.check_all",
+        "Check all parcels",
+        CommandScope::Context(Context::Parcels),
+    )
+    .with_detail("Ask about every undelivered parcel now, not when each is next due.")
+    .with_default_shortcuts(&CHECK_ALL),
+];
 
 const MAP: &[GuideGesture] = &[
     GuideGesture::new(
@@ -69,6 +84,11 @@ const PARCEL: &[GuideGesture] = &[
     GuideGesture::new(
         "Read tracking history",
         "Scroll through the scans, or follow the tracking link.",
+        &[],
+    ),
+    GuideGesture::new(
+        "Check parcel",
+        "Choose Check now to ask about it at once.",
         &[],
     ),
     GuideGesture::new(
@@ -103,7 +123,26 @@ pub fn canon() -> &'static CommandCanon<Edict, Context> {
 
 pub fn empty_hint(ui: &Ui) {
     let add = canon().shortcuts(Edict::AddParcel)[0].label(ui.ctx());
-    Area::new(Id::new("empty-book-hint"))
+    let hint = chip(ui, format!("{add} to add a parcel · ? for shortcuts"));
+    #[cfg(feature = "egui-test")]
+    eternalist_apps::witness::rect(ui.ctx(), trackie_contract::EMPTY_HINT, hint);
+    #[cfg(not(feature = "egui-test"))]
+    let _ = hint;
+}
+
+pub fn checking(ui: &Ui, due: u32) {
+    let _ = chip(
+        ui,
+        match due {
+            1 => "Checking 1 parcel…".to_owned(),
+            _ => format!("Checking {due} parcels…"),
+        },
+    );
+}
+
+/// Sets one quiet line on a plate at the foot of the map and returns the line's bounds.
+fn chip(ui: &Ui, line: String) -> egui::Rect {
+    Area::new(Id::new("map-chip"))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0))
         .interactable(false)
@@ -111,20 +150,8 @@ pub fn empty_hint(ui: &Ui) {
             Frame::new()
                 .fill(chrome::PAGE)
                 .inner_margin(egui::Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    let hint = ui.label(chrome::muted(format!(
-                        "{add} to add a parcel · ? for shortcuts"
-                    )));
-                    #[cfg(feature = "egui-test")]
-                    if ui.is_visible() {
-                        eternalist_apps::witness::anchor(
-                            ui,
-                            trackie_contract::EMPTY_HINT,
-                            hint.rect,
-                        );
-                    }
-                    #[cfg(not(feature = "egui-test"))]
-                    let _ = hint;
-                });
-        });
+                .show(ui, |ui| ui.label(chrome::muted(line)).rect)
+                .inner
+        })
+        .inner
 }

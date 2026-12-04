@@ -183,10 +183,13 @@ impl NativeApp for Tracker {
             && !self.guide.is_open()
             && self.selected.is_none()
             && self.entry.is_none()
-            && let Some(CommandDispatch::Invoke(Edict::AddParcel)) =
+            && let Some(CommandDispatch::Invoke(edict)) =
                 commands::canon().route(ui.ctx(), commands::CONTEXTS, |_| CommandStatus::Enabled)
         {
-            self.entry = Some(Entry::open());
+            match edict {
+                Edict::AddParcel => self.entry = Some(Entry::open()),
+                Edict::CheckAll => self.book.check_all(),
+            }
         }
 
         let tracks = self
@@ -206,8 +209,10 @@ impl NativeApp for Tracker {
         }
         #[cfg(not(feature = "egui-test"))]
         let _ = pins;
-        if self.projection.is_some() && tracks.is_empty() {
-            commands::empty_hint(ui);
+        match &self.projection {
+            Some(set) if set.tracks.is_empty() => commands::empty_hint(ui),
+            Some(set) if set.due > 0 => commands::checking(ui, set.due),
+            _ => {}
         }
         if self.entry.is_none()
             && !self.guide.is_open()

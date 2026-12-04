@@ -144,6 +144,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
             When::Moment("2025-12-05T10:20:00".parse().expect("time")),
         ]
     );
+    second.hasten().expect("hasten the book");
     assert!(reopened.next_check().expect("deadline").is_none());
     let bad_digit = TrackingNumber::parse("1Z999AA10123456785").expect("number format");
     let error = second
@@ -221,4 +222,7 @@ fn a_failed_check_is_retried_sooner_with_each_wait_doubling_up_to_the_interval()
     assert!(Duration::from_mins(15) < second && second <= Duration::from_mins(30));
     let settled = (0..5).map(|_| again()).last().expect("later checks");
     assert!(Duration::from_hours(2) < settled && settled <= Duration::from_hours(4));
+    assert_eq!(book.due().expect("due parcels"), 0);
+    book.hasten().expect("hasten the book");
+    assert_eq!(book.due().expect("due parcels"), 1);
 }

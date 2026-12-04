@@ -14,7 +14,7 @@ While Trackie is running, it checks each undelivered parcel four hours after
 its last answered check. A failed check is tried again after 15 minutes, each
 further failure doubling the wait up to those four hours. A source that refuses
 is not asked again for 24 hours, even by a check you ask for; the other sources
-stay in use.
+stay in use. **Ctrl+R** (**Cmd+R** on a Mac) checks every undelivered parcel now.
 Closing the window keeps tracking active only if a desktop tray icon is
 available; choose **Quit Trackie** there to exit.
 

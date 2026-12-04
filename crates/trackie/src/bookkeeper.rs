@@ -23,6 +23,8 @@ pub struct Tracked {
 
 pub struct Projection {
     pub tracks: Vec<Tracked>,
+    /// Parcels awaiting a check that is due.
+    pub due: u32,
     pub geocoding_fault: Option<String>,
     pub removal_fault: Option<(i64, String)>,
 }
@@ -30,6 +32,7 @@ pub struct Projection {
 pub struct Bookkeeper {
     published: SupersedingReceiver<Result<Projection>>,
     due: Sender<()>,
+    hasten: Sender<()>,
     remove: Sender<i64>,
     errand: Sender<Errand>,
     deadline: Deadline,
@@ -54,6 +57,7 @@ impl Bookkeeper {
     pub fn raise(data: PathBuf, cache: PathBuf, wake: NativeWake) -> Result<Self> {
         let (publish, published) = superseding_channel();
         let (due, timed) = bounded(1);
+        let (hasten, hastened) = bounded(1);
         let (remove, removals) = bounded(1);
         let (errand, errands) = bounded::<Errand>(1);
         let (stop, stopped) = bounded(1);
@@ -85,6 +89,10 @@ impl Bookkeeper {
                                     completed = Some((reply, outcome));
                                 },
                                 recv(stopped) -> _ => break,
+                                recv(hastened) -> message => {
+                                    if message.is_err() { break }
+                                    registry.book.hasten()?;
+                                },
                                 recv(removals) -> message => {
                                     let Ok(id) = message else { break };
                                     registry.remove(id);
@@ -112,6 +120,7 @@ impl Bookkeeper {
         Ok(Self {
             published,
             due,
+            hasten,
             remove,
             errand,
             deadline,
@@ -139,6 +148,12 @@ impl Bookkeeper {
             .try_send(Errand { task, reply })
             .map_err(|_| anyhow::anyhow!("Could not start checking the parcel."))?;
         Ok(outcome)
+    }
+
+    /// Brings every undelivered parcel's check forward to now.
+    pub fn check_all(&self) {
+        // A full channel already holds the same request.
+        let _ = self.hasten.try_send(());
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {
@@ -273,6 +288,7 @@ impl Registry {
             .collect();
         let _ = outbox.offer(Ok(Projection {
             tracks,
+            due: self.book.due()?,
             geocoding_fault,
             removal_fault: self.removal_fault.clone(),
         }));

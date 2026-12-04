@@ -169,6 +169,24 @@ impl Book {
         }))
     }
 
+    /// How many parcels await a check that is due.
+    pub fn due(&self) -> Result<u32> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(*) FROM parcel WHERE next_check <= ?1",
+            [Timestamp::now().as_second()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Makes every undelivered parcel due now; the checks follow one at a time.
+    pub fn hasten(&mut self) -> Result<()> {
+        self.0.execute(
+            "UPDATE parcel SET next_check = ?1 WHERE next_check > ?1",
+            [Timestamp::now().as_second()],
+        )?;
+        Ok(())
+    }
+
     pub fn refresh_one(&mut self, sources: &Sources<'_>) -> Result<bool> {
         let now = Timestamp::now().as_second();
         let due = self
