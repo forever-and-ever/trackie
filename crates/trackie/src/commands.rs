@@ -58,7 +58,7 @@ const EDICTS: [CommandSpec<Edict, Context>; 2] = [
 const MAP: &[GuideGesture] = &[
     GuideGesture::new(
         "Read the trail",
-        "Dots mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
+        "Triangles mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
         &[],
     ),
     GuideGesture::new("Pan map", "Drag the map to move it.", &[]),

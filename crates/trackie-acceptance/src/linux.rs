@@ -463,12 +463,20 @@ fn verify_trail(
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|rgb| rgb[0].saturating_sub(rgb[1]) >= contrast)
+            // The paper is grey, so any colour is a trace's.
+            .filter(|rgb| {
+                let (low, high) = rgb[..3]
+                    .iter()
+                    .fold((u8::MAX, u8::MIN), |(low, high), &channel| {
+                        (low.min(channel), high.max(channel))
+                    });
+                high - low >= contrast
+            })
             .count())
     };
     ensure!(
         ink(canvas, PixelRegion::anchor(stop), 55)? >= 28,
-        "no dot at the past stop"
+        "no mark at the past stop"
     );
     ensure!(
         ink(canvas, PixelRegion::anchor(arrival), 16)? >= 9,

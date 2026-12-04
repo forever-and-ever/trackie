@@ -7,7 +7,7 @@ use eternalist_cartography::{
     ArchiveState, Basemap, Camera, Envelope, Frame, ScaleBar, ScaleStyle, Zoom,
 };
 
-use crate::{bookkeeper::Tracked, detail::Selection, trace::INK};
+use crate::{bookkeeper::Tracked, detail::Selection};
 
 pub const ENVELOPE: Envelope = match Envelope::new(1.0, 14.85) {
     Some(envelope) => envelope,
@@ -137,13 +137,8 @@ impl Canvas {
         if inbound_visible && time.is_some() {
             ui.ctx().request_repaint_after(DRIFT_TICK);
         }
-        for stroke in [
-            Stroke::new(4.5, Color32::from_white_alpha(220)),
-            Stroke::new(2.2, INK),
-        ] {
-            for track in tracks {
-                track.trace.paint_arcs(&painter, frame, stroke);
-            }
+        for track in tracks {
+            track.trace.paint_arcs(&painter, frame);
         }
         for track in tracks {
             track.trace.paint_stops(&painter, frame);
@@ -285,7 +280,7 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked]) -> Presentation {
                 egui::Align2::CENTER_CENTER,
                 nearby.len().to_string(),
                 egui::FontId::proportional(12.0),
-                INK,
+                chrome::PAGE,
             );
         }
         #[cfg(feature = "egui-test")]

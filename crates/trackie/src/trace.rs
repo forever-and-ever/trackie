@@ -5,7 +5,7 @@ use egui::{
 };
 use eternalist_cartography::{Frame, World};
 use geographiclib_rs::{Geodesic, GeodesicLine, InverseGeodesic, capability as cap};
-use trackie_engine::{Expected, History, Place};
+use trackie_engine::{Expected, Parcel, Place};
 
 const MAP_ERROR: f64 = 0.000_000_08;
 const DASH: f64 = 6.0;
@@ -15,10 +15,18 @@ const CAPTION_PAD: Vec2 = vec2(4.0, 2.0);
 /// Leg left bare past each end of a caption, clear of the pin and the destination mark.
 const CAPTION_CLEARANCE: f32 = 14.0;
 const CAPTION_LIFT: f32 = 3.0;
-pub const INK: Color32 = Color32::from_rgb(147, 57, 41);
+/// Harsh, saturated inks, as plots on a situation board.
+const PALETTE: [Color32; 5] = [
+    Color32::from_rgb(224, 30, 48),
+    Color32::from_rgb(0, 110, 230),
+    Color32::from_rgb(232, 104, 0),
+    Color32::from_rgb(190, 20, 150),
+    Color32::from_rgb(0, 148, 84),
+];
 
 #[derive(Default)]
 pub struct Trace {
+    ink: Color32,
     stops: Vec<World>,
     arcs: Vec<Vec<[f64; 2]>>,
     inbound: Option<Inbound>,
@@ -32,12 +40,11 @@ struct Inbound {
 }
 
 impl Inbound {
-    fn paint(&self, painter: &Painter, frame: Frame, time: f64) -> bool {
+    fn paint(&self, painter: &Painter, frame: Frame, ink: Color32, time: f64) -> bool {
         let phase = (time * DRIFT_POINTS_PER_SECOND).rem_euclid(PERIOD);
         let bounds = frame.world_bounds();
         let scale = frame.world_points();
-        let ink = Color32::from_rgba_unmultiplied(117, 73, 63, 160);
-        let stroke = Stroke::new(1.1, ink);
+        let stroke = Stroke::new(1.2, ink.gamma_multiply(0.7));
         let mut distance = 0.0;
         let mut visible = false;
         for &[a, b] in self.vertices.array_windows() {
@@ -225,8 +232,13 @@ fn dash(
 }
 
 impl Trace {
-    /// An undelivered parcel also gets the leg from its latest stop to its destination.
-    pub fn of(history: &History, locate: impl Fn(&str) -> Option<Place>) -> Self {
+    /// `rank` is the parcel's place in the book: neighbours there never share an ink. An
+    /// undelivered parcel also gets the leg from its latest stop to its destination.
+    pub fn of(rank: usize, parcel: &Parcel, locate: impl Fn(&str) -> Option<Place>) -> Self {
+        let Some(history) = &parcel.history else {
+            return Self::default();
+        };
+        let ink = PALETTE[rank % PALETTE.len()];
         let locate = |place: &str| locate(place).and_then(project);
         let mut stops: Vec<_> = history
             .scans
@@ -262,6 +274,7 @@ impl Trace {
                 })
             });
         Self {
+            ink,
             stops,
             arcs,
             inbound,
@@ -280,7 +293,8 @@ impl Trace {
         self.inbound.as_ref().map(|leg| leg.to)
     }
 
-    pub fn paint_arcs(&self, painter: &Painter, frame: Frame, stroke: Stroke) {
+    pub fn paint_arcs(&self, painter: &Painter, frame: Frame) {
+        let stroke = Stroke::new(2.0, self.ink);
         let bounds = frame.world_bounds();
         for arc in &self.arcs {
             for &[a, b] in arc.array_windows() {
@@ -293,13 +307,14 @@ impl Trace {
 
     pub fn paint_stops(&self, painter: &Painter, frame: Frame) {
         for &stop in &self.stops {
-            for point in wrapped_mark(frame, stop, 5.0) {
-                painter.circle(
-                    point,
-                    3.4,
-                    INK,
-                    Stroke::new(1.2, Color32::from_white_alpha(235)),
-                );
+            for point in wrapped_mark(frame, stop, 6.0) {
+                // Apex down, centroid on the stop.
+                let tips = [vec2(-4.8, -2.8), vec2(4.8, -2.8), vec2(0.0, 5.6)];
+                painter.add(egui::Shape::convex_polygon(
+                    tips.into_iter().map(|tip| point + tip).collect(),
+                    self.ink,
+                    Stroke::NONE,
+                ));
             }
         }
     }
@@ -307,7 +322,7 @@ impl Trace {
     pub fn paint_inbound(&self, painter: &Painter, frame: Frame, time: f64) -> bool {
         self.inbound
             .as_ref()
-            .is_some_and(|leg| leg.paint(painter, frame, time))
+            .is_some_and(|leg| leg.paint(painter, frame, self.ink, time))
     }
 
     /// Returns the bounds of a caption it painted.

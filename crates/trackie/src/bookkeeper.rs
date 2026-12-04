@@ -276,10 +276,11 @@ impl Registry {
         };
         let tracks = parcels
             .into_iter()
-            .map(|parcel| {
-                let trace = match (&self.places, &parcel.history) {
-                    (Places::Ready(gazetteer), Some(history)) => {
-                        Trace::of(history, |place| gazetteer.locate(place))
+            .enumerate()
+            .map(|(rank, parcel)| {
+                let trace = match &self.places {
+                    Places::Ready(gazetteer) => {
+                        Trace::of(rank, &parcel, |place| gazetteer.locate(place))
                     }
                     _ => Trace::default(),
                 };
