@@ -9,7 +9,11 @@ use eternalist_cartography::{
     ArchiveState, Basemap, Camera, Envelope, Frame, Intaglio, ScaleBar, ScaleStyle, Zoom,
 };
 
-use crate::{bookkeeper::Tracked, detail::Selection, symbol::Symbol};
+use crate::{
+    bookkeeper::Tracked,
+    detail::Selection,
+    symbol::{self, Symbol},
+};
 
 pub const ENVELOPE: Envelope = match Envelope::new(1.0, 14.85) {
     Some(envelope) => envelope,
@@ -164,6 +168,9 @@ impl Canvas {
                 #[cfg(not(feature = "egui-test"))]
                 let _ = plate;
             }
+        }
+        if !tracks.is_empty() {
+            symbol::legend(&painter, rect);
         }
         let mut presentation = markers(ui, frame, tracks, amplified);
         let map_fault = match self.map.archive_state() {

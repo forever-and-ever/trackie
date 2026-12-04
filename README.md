@@ -8,7 +8,8 @@ page, read through a private headless Chromium or Chrome found on `PATH`. For
 other carriers, without a browser, or while the carrier refuses, the source is
 PackageRadar. Each parcel's latest position carries a military-style map symbol for what
 the carrier last said of it: at a facility, in transit, in flight, in customs,
-out for delivery, delivered, awaited, or in trouble. Select a symbol to read the scans, open the carrier's
+out for delivery, delivered, awaited, or in trouble; the legend in the map's
+upper-left corner names them. Select a symbol to read the scans, open the carrier's
 tracking page, check the parcel at once, or remove it. Parcels without a resolved location
 remain available from the map's upper-right control.
 

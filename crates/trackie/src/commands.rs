@@ -61,11 +61,6 @@ const MAP: &[GuideGesture] = &[
         "Triangles mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
         &[],
     ),
-    GuideGesture::new(
-        "Read the symbols",
-        "Bar on top: at a facility. Wheels: in transit. Crossed, on wheels: out for delivery. Arched: in flight. Dashed: awaiting the item. CUS: in customs. On a staff: delivered. Diamond: needs your attention.",
-        &[],
-    ),
     GuideGesture::new("Pan map", "Drag the map to move it.", &[]),
     GuideGesture::new("Zoom map", "Scroll over the map to zoom.", &[]),
     GuideGesture::new("Zoom map", "Pinch to zoom around your fingers.", &[]).cued("PINCH"),

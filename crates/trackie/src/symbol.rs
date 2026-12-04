@@ -24,12 +24,16 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    fn center(&self) -> Pos2 {
-        let at = self.at.round();
-        match self.posture {
-            Posture::Delivered => at + vec2(HALF.x, -HALF.y - STAFF),
-            _ => at,
+    /// From the place a symbol marks to the middle of its frame.
+    fn offset(posture: Posture) -> Vec2 {
+        match posture {
+            Posture::Delivered => vec2(HALF.x, -HALF.y - STAFF),
+            _ => Vec2::ZERO,
         }
+    }
+
+    fn center(&self) -> Pos2 {
+        self.at.round() + Self::offset(self.posture)
     }
 
     /// Where the pointer takes hold of the symbol.
@@ -199,6 +203,59 @@ impl Symbol {
                 chrome::PAGE,
             );
         }
+    }
+}
+
+/// Every posture with its name, in the order a parcel meets them, but for the last: its staff
+/// needs the room no row beneath would leave.
+const KEY: [(Posture, &str); 8] = [
+    (Posture::Awaited, "AWAITED"),
+    (Posture::AtFacility, "AT FACILITY"),
+    (Posture::InTransit, "IN TRANSIT"),
+    (Posture::InFlight, "IN FLIGHT"),
+    (Posture::InCustoms, "IN CUSTOMS"),
+    (Posture::OutForDelivery, "OUT FOR DELIVERY"),
+    (Posture::Exception, "EXCEPTION"),
+    (Posture::Delivered, "DELIVERED"),
+];
+const ROW: f32 = 34.0;
+
+/// Paints the key to the symbols in the sheet's upper-left corner, where the sheet has room.
+pub fn legend(painter: &Painter, sheet: Rect) {
+    let font = chrome::spatial_font(painter.ctx(), 10.0, FontFamily::Monospace);
+    let names: Vec<_> = KEY
+        .iter()
+        .map(|(_, name)| painter.layout_no_wrap((*name).to_owned(), font.clone(), chrome::PAGE))
+        .collect();
+    let widest = names.iter().map(|name| name.size().x).fold(0.0, f32::max);
+    let rows = KEY.iter().skip(1).map(|_| ROW).sum::<f32>();
+    let size = vec2(62.0 + widest, 56.0 + rows);
+    if sheet.width() < size.x * 3.0 || sheet.height() < size.y * 1.5 {
+        return;
+    }
+    let panel = Rect::from_min_size(sheet.left_top() + vec2(10.0, 10.0), size);
+    let [r, g, b] = Intaglio::PAPER;
+    painter.rect_filled(panel, 0.0, Color32::from_rgb(r, g, b).gamma_multiply(0.9));
+    painter.rect_stroke(
+        panel,
+        0.0,
+        Stroke::new(1.0, chrome::PAGE),
+        egui::StrokeKind::Inside,
+    );
+    let mut center = panel.left_top() + vec2(27.0, 24.0);
+    for (&(posture, _), name) in KEY.iter().zip(names) {
+        let symbol = Symbol {
+            at: center - Symbol::offset(posture),
+            posture,
+            ink: chrome::PAGE,
+        };
+        symbol.paint(painter, false, 1);
+        painter.galley(
+            pos2(center.x + 27.0, center.y - name.size().y * 0.5),
+            name,
+            chrome::PAGE,
+        );
+        center.y += ROW;
     }
 }
 
