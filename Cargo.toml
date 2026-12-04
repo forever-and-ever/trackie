@@ -135,8 +135,8 @@ brass_poolrooms = "0.16.3"
 crossbeam-channel = "0.5"
 egui = { version = "=0.36.1", default-features = false }
 egui-tester = "0.10.0"
-eternalist-apps = "0.15.2"
-eternalist-cartography = "0.1.0"
+eternalist-apps = "0.15.3"
+eternalist-cartography = "0.1.1"
 geographiclib-rs = { version = "0.2.7", default-features = false }
 ndk-context = "0.1.1"
 notify = "8"
