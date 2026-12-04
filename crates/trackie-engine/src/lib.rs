@@ -151,10 +151,8 @@ pub struct History {
     pub source: String,
     pub source_url: String,
     pub status: String,
-    pub detail: Option<String>,
     pub delivered: bool,
     pub expected: Option<Expected>,
-    pub origin: Option<String>,
     pub destination: Option<String>,
     /// Oldest scan first; the source order breaks ties between local times.
     pub scans: Vec<Scan>,

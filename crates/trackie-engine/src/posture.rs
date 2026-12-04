@@ -122,10 +122,8 @@ mod tests {
                 source: String::new(),
                 source_url: String::new(),
                 status: String::new(),
-                detail: None,
                 delivered: false,
                 expected: None,
-                origin: None,
                 destination: None,
                 scans: vec![Scan {
                     when: None,

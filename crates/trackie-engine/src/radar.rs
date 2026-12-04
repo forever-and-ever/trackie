@@ -171,16 +171,13 @@ fn decode(body: &str, address: &str) -> Result<Page, Failure> {
         if !address.starts_with("https://packageradar.com/courier/") {
             return Err(anyhow::anyhow!("unexpected PackageRadar tracking URL").into());
         }
-        let detail = document.select(&SELECTORS.detail).next().map(text);
         scans.reverse();
         return Ok(Page::Tracked(History {
             source: NAME.to_owned(),
             source_url: address.to_owned(),
             status: checkpoint_status(&scans).to_owned(),
-            detail,
             delivered,
             expected: None,
-            origin: None,
             destination: None,
             scans,
         }));
@@ -236,7 +233,6 @@ struct Selectors {
     time: Selector,
     place: Selector,
     delivery: Selector,
-    detail: Selector,
     challenge: Selector,
     id: Selector,
 }
@@ -253,7 +249,6 @@ static SELECTORS: LazyLock<Selectors> = LazyLock::new(|| {
         time: selector("time[datetime]"),
         place: selector("em.text-muted"),
         delivery: selector("i.icon.delivered"),
-        detail: selector(".status .additional-info"),
         challenge: selector(".g-recaptcha, #challenge-form, input[name=captcha]"),
         id: selector(".page-track[data-tid]"),
     }

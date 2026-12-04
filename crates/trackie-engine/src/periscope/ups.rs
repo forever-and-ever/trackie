@@ -83,7 +83,6 @@ struct Details {
     package_status_time: Option<String>,
     /// The estimate as a template: placeholders, then any words UPS spells out itself.
     sdd_msg: Option<String>,
-    ship_from_address: Option<Address>,
     ship_to_address: Option<Address>,
     shipment_progress_activities: Option<Vec<Activity>>,
 }
@@ -130,7 +129,6 @@ fn decode(body: &str, address: String) -> Result<History, Failure> {
         sdd,
         package_status_time,
         sdd_msg,
-        ship_from_address,
         ship_to_address,
         shipment_progress_activities,
     } = track_details
@@ -197,10 +195,8 @@ fn decode(body: &str, address: String) -> Result<History, Failure> {
         source: NAME.to_owned(),
         source_url: address,
         status,
-        detail: None,
         delivered: is_delivered,
         expected,
-        origin: ship_from_address.and_then(Address::place),
         destination: ship_to_address.and_then(Address::place),
         scans,
     })
@@ -222,7 +218,6 @@ mod tests {
         let expected = history.expected.expect("delivery estimate");
         assert_eq!(expected.day.to_string(), "2026-12-07");
         assert_eq!(expected.window.as_deref(), Some("6:00 P.M. - 8:00 P.M."));
-        assert_eq!(history.origin, None);
         assert_eq!(history.destination.as_deref(), Some("SPRINGFIELD, IL, US"));
         let scans: Vec<_> = history
             .scans

@@ -73,9 +73,7 @@ fn decode(page: &str, address: String) -> Result<History, Failure> {
         source_url: address,
         delivered: status.to_ascii_lowercase().starts_with("delivered"),
         status,
-        detail: document.select(&SELECTORS.summary).next().map(text),
         expected: None,
-        origin: None,
         destination: None,
         scans,
     })
@@ -96,7 +94,6 @@ struct Selectors {
     event: Selector,
     place: Selector,
     date: Selector,
-    summary: Selector,
 }
 
 #[expect(
@@ -111,7 +108,6 @@ static SELECTORS: LazyLock<Selectors> = LazyLock::new(|| {
         event: selector(".tb-status-detail"),
         place: selector(".tb-location"),
         date: selector(".tb-date"),
-        summary: selector(".banner-content"),
     }
 });
 
@@ -128,12 +124,6 @@ mod tests {
         .expect("recorded USPS page");
         assert_eq!(history.status, "USPS Awaiting Item");
         assert!(!history.delivered);
-        assert!(
-            history
-                .detail
-                .expect("latest update")
-                .starts_with("A shipping label has been prepared for your item.")
-        );
         let [scan] = &history.scans[..] else {
             panic!("expected the one recorded step");
         };

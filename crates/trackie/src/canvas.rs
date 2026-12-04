@@ -327,7 +327,7 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked], amplified: bool) -> Pr
 }
 
 /// A carrier's name as a unit designation: its initials where it runs to three words.
-fn designation(name: &str) -> String {
+pub fn designation(name: &str) -> String {
     let words: Vec<_> = name.split_whitespace().collect();
     if words.len() < 3 {
         return name.to_uppercase();

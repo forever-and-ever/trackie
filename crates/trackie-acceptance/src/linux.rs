@@ -599,7 +599,6 @@ fn history(
         source: "PackageRadar".to_owned(),
         source_url: format!("https://packageradar.com/courier/ups/tracking/{number}"),
         status: latest.to_owned(),
-        detail: None,
         delivered,
         expected: destination
             .map(|_| -> Result<_> {
@@ -609,7 +608,6 @@ fn history(
                 })
             })
             .transpose()?,
-        origin: None,
         destination: destination.map(str::to_owned),
         scans: vec![
             event("2025-12-05T08:30:00", "Package in transit", from)?,

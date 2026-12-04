@@ -67,10 +67,8 @@ fn delivered(status: &str) -> History {
         source: "Fixture".to_owned(),
         source_url: "https://example.invalid/parcel".to_owned(),
         status: status.to_owned(),
-        detail: None,
         delivered: true,
         expected: None,
-        origin: None,
         destination: None,
         scans: WHENS
             .iter()

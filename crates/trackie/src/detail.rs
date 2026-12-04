@@ -2,7 +2,7 @@ use brass_poolrooms::chrome;
 use egui::{Id, Modal, ScrollArea, Ui};
 use trackie_engine::{Parcel, When};
 
-use crate::bookkeeper::Tracked;
+use crate::{bookkeeper::Tracked, canvas};
 
 pub enum Selection {
     Parcel(i64),
@@ -53,9 +53,13 @@ pub fn draw(
                             .filter(|track| ids.contains(&track.parcel.id))
                             .find_map(|track| {
                                 let parcel = &track.parcel;
-                                ui.button(format!("{} · {}", parcel.carrier.name, parcel.number))
-                                    .clicked()
-                                    .then_some(parcel.id)
+                                ui.button(format!(
+                                    "{} · {}",
+                                    canvas::designation(&parcel.carrier.name),
+                                    parcel.number
+                                ))
+                                .clicked()
+                                .then_some(parcel.id)
                             })
                     })
                     .inner;
@@ -82,7 +86,7 @@ fn show_parcel(
     checking: Option<i64>,
     fault: Option<&str>,
 ) -> Decision {
-    let title = ui.heading(&parcel.carrier.name);
+    let title = ui.heading(canvas::designation(&parcel.carrier.name));
     #[cfg(feature = "egui-test")]
     if ui.is_visible() {
         eternalist_apps::witness::anchor(ui, trackie_contract::POPUP, title.rect);
@@ -96,33 +100,20 @@ fn show_parcel(
         if let Some(expected) = &history.expected {
             ui.label(format!("Expected {expected}"));
         }
-        if let Some(origin) = &history.origin {
-            ui.label(format!("From {origin}"));
-        }
-        if let Some(destination) = &history.destination {
-            ui.label(format!("To {destination}"));
-        }
-        ui.label(format!("Source: {}", history.source));
-        if let Some(detail) = &history.detail {
-            ui.label(detail);
-        }
         ScrollArea::vertical()
             .id_salt(parcel.id)
             .max_height(330.0)
             .show(ui, |ui| {
                 for scan in history.scans.iter().rev() {
                     ui.separator();
-                    ui.strong(&scan.description);
-                    if let Some(place) = &scan.place {
-                        ui.label(place);
-                    }
-                    if let Some(when) = scan.when {
-                        ui.monospace(match when {
-                            When::Moment(moment) => {
-                                moment.strftime("%Y-%m-%d %H:%M:%S").to_string()
-                            }
-                            When::Day(day) => day.to_string(),
-                        });
+                    ui.label(&scan.description);
+                    let when = scan.when.map(|when| match when {
+                        When::Moment(moment) => moment.strftime("%b %-d, %H:%M").to_string(),
+                        When::Day(day) => day.strftime("%b %-d").to_string(),
+                    });
+                    let whereabouts: Vec<_> = scan.place.iter().cloned().chain(when).collect();
+                    if !whereabouts.is_empty() {
+                        ui.label(chrome::muted(whereabouts.join(" · ")));
                     }
                 }
             });
