@@ -28,6 +28,23 @@ The parcel book and low-zoom Protomaps archive live in
 exists in `$XDG_CACHE_HOME/trackie/periscope` only during a lookup. Uninstalling the binaries
 leaves the book intact. Both binaries are delivered together.
 
+## Android
+
+On a phone, **+** at the lower right adds a parcel, **?** opens the guide, and
+**Check all parcels** checks every undelivered parcel now; Back closes the open
+layer. Trackie reads UPS and USPS pages through the system WebView, offscreen,
+and streams map tiles instead of cutting the world archive. It checks parcels
+only while it is open. Build and install the development package with:
+
+```sh
+cargo apk build -p trackie --lib --release
+adb install -r "$CARGO_TARGET_DIR/release/apk/Trackie.apk"
+```
+
+`cargo-apk` needs `ANDROID_HOME` and `ANDROID_NDK_ROOT`; the build also needs
+`javac` for the WebView lens. Android packages are development artifacts; no
+release channel carries them.
+
 ## Data sources
 
 Map data comes from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
@@ -43,7 +60,7 @@ then runs offline.
 
 ## Verification
 
-Use `./check.py verify` for source checks and `scripts/prove-runtime ARTIFACT_DIR`
-for native X11 acceptance. The native story uses geographic fixtures and a
+Use `./check.py verify` for source checks, `scripts/prove-runtime ARTIFACT_DIR`
+for native X11 acceptance, and `scripts/prove-android` for the Android build. The native story uses geographic fixtures and a
 separate registration process with recorded scan fixtures. It makes no live
 tracking requests.

@@ -18,8 +18,8 @@ use brass_poolrooms::{
 use crossbeam_channel::{Receiver, TryRecvError};
 use egui::{Context, Rect, Ui};
 use eternalist_apps::{
-    Capabilities, CloseDisposition, Ingress, LivingWait, NativeApp, NativeWake, ProductIdentity,
-    TraceGuard, WindowSpec,
+    ApplicationPaths, Capabilities, CloseDisposition, Ingress, LivingWait, NativeApp, NativeWake,
+    ProductIdentity, TraceGuard, WindowSpec,
     command_guide::{CommandGuide, GuideSurfaces},
     commands::{CommandDispatch, CommandStatus},
     egui_wgpu::{Renderer, wgpu},
@@ -40,10 +40,27 @@ use crate::{
 const PRODUCT: ProductIdentity = ProductIdentity::declare(PRODUCT_IDENTIFIER, PRODUCT_NAME);
 
 pub fn run() -> Result<()> {
+    host(Ingress::Desktop)
+}
+
+/// `NativeActivity` entry point discovered by Android's loader.
+#[cfg(target_os = "android")]
+#[expect(
+    unsafe_code,
+    reason = "Android's NativeActivity ABI requires an unmangled exported entry point"
+)]
+#[unsafe(no_mangle)]
+pub extern "Rust" fn android_main(android: eternalist_apps::AndroidApp) {
+    if let Err(fault) = host(Ingress::Android(android)) {
+        eprintln!("Trackie could not run: {fault:#}");
+    }
+}
+
+fn host(ingress: Ingress) -> Result<()> {
     let trace = TraceGuard::arm()?;
     let ctx = Context::default();
     chrome::install(&ctx);
-    let result = eternalist_apps::run_with(Ingress::Desktop, ctx, Tracker::raise);
+    let result = eternalist_apps::run_with(ingress, ctx, Tracker::raise);
     trace.flush();
     result
 }
@@ -69,22 +86,22 @@ struct Tracker {
 }
 
 impl Tracker {
-    fn raise(ctx: &Context, _: &Ingress) -> Result<Self> {
-        let paths = trackie_engine::paths()?;
+    fn raise(ctx: &Context, ingress: &Ingress) -> Result<Self> {
+        let ApplicationPaths { data, cache, .. } = ApplicationPaths::claim_from(PRODUCT, ingress)?;
+        let capabilities = Capabilities::of(ctx);
         let wake = NativeWake::from_context(ctx);
-        let book = Bookkeeper::raise(
-            paths.data_dir().to_owned(),
-            paths.cache_dir().to_owned(),
-            wake.clone(),
-        )?;
-        let archive = Archive::cut(paths.data_dir().join("world-z6.pmtiles"), Cut::world(6)?);
-        let origin = Origin::protomaps(paths.cache_dir().join("tiles"), 192 * 1024 * 1024, 10)?;
-        let canvas = Canvas::new(Basemap::raise(
-            ctx,
-            Supply::layered(archive, origin),
-            Intaglio,
-            canvas::ENVELOPE,
-        )?);
+        let origin = Origin::protomaps(cache.join("tiles"), 192 * 1024 * 1024, 10)?;
+        // A handheld streams the tiles it shows rather than spend 45 MB prefetching the world.
+        let supply = if capabilities.power_unconstrained {
+            Supply::layered(
+                Archive::cut(data.join("world-z6.pmtiles"), Cut::world(6)?),
+                origin,
+            )
+        } else {
+            Supply::origin(origin)
+        };
+        let book = Bookkeeper::raise(data, cache, wake.clone())?;
+        let canvas = Canvas::new(Basemap::raise(ctx, supply, Intaglio, canvas::ENVELOPE)?);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let presence = match Presence::raise(PRODUCT, wake) {
             Ok(presence) => Some(presence),
@@ -100,11 +117,19 @@ impl Tracker {
             worker_fault: None,
             selected: None,
             entry: None,
-            guide: CommandGuide::default().with_surfaces(GuideSurfaces::KeyboardOnly),
+            guide: CommandGuide::default().with_surfaces(if capabilities.keyboard {
+                GuideSurfaces::KeyboardOnly
+            } else {
+                GuideSurfaces::HelpActuator
+            }),
             removing: None,
             checking: None,
             parcel_fault: None,
-            water: Surface::new(Wetness::Wet),
+            water: Surface::new(if capabilities.power_unconstrained {
+                Wetness::Wet
+            } else {
+                Wetness::Dry
+            }),
             wait: LivingWait::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             presence,
@@ -180,17 +205,14 @@ impl NativeApp for Tracker {
         }
         self.publish();
         let guide_invoked = self.guide.take_shortcuts(ui.ctx());
+        let idle = !self.guide.is_open() && self.selected.is_none() && self.entry.is_none();
+        let mut edict = None;
         if !guide_invoked
-            && !self.guide.is_open()
-            && self.selected.is_none()
-            && self.entry.is_none()
-            && let Some(CommandDispatch::Invoke(edict)) =
+            && idle
+            && let Some(CommandDispatch::Invoke(shortcut)) =
                 commands::canon().route(ui.ctx(), commands::CONTEXTS, |_| CommandStatus::Enabled)
         {
-            match edict {
-                Edict::AddParcel => self.entry = Some(Entry::open()),
-                Edict::CheckAll => self.book.check_all(),
-            }
+            edict = Some(shortcut);
         }
 
         let tracks = self
@@ -214,6 +236,28 @@ impl NativeApp for Tracker {
             Some(set) if set.tracks.is_empty() => commands::empty_hint(ui),
             Some(set) if set.due > 0 => commands::checking(ui, set.due),
             _ => {}
+        }
+        if !Capabilities::of(ui.ctx()).keyboard {
+            let undelivered = self.projection.as_ref().is_some_and(|set| {
+                set.due == 0
+                    && set.tracks.iter().any(|track| {
+                        track
+                            .parcel
+                            .history
+                            .as_ref()
+                            .is_none_or(|history| !history.delivered)
+                    })
+            });
+            if let Some(chosen) = commands::dock(ui, &mut self.guide, &mut self.water, undelivered)
+                && idle
+            {
+                edict = Some(chosen);
+            }
+        }
+        match edict {
+            Some(Edict::AddParcel) => self.entry = Some(Entry::open()),
+            Some(Edict::CheckAll) => self.book.check_all(),
+            None => {}
         }
         if self.entry.is_none()
             && !self.guide.is_open()
@@ -250,7 +294,7 @@ impl NativeApp for Tracker {
             )
         } else if self.selected.is_some() {
             (
-                &[map, commands::PARCEL_GUIDE][..],
+                &[map, commands::parcel_guide(ui.ctx())][..],
                 CommandStatus::Disabled("Close the parcel details first."),
             )
         } else {

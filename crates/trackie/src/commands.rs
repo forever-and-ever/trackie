@@ -1,9 +1,13 @@
 use std::sync::OnceLock;
 
-use brass_poolrooms::chrome;
+use brass_poolrooms::{
+    chrome::{self, MechanismSize, Monoglyph, Symbol},
+    water::Surface,
+};
 use egui::{Align2, Area, Frame, Id, Order, Ui, vec2};
 use eternalist_apps::{
-    command_guide::{GuideGesture, GuideGroup},
+    Capabilities,
+    command_guide::{CommandGuide, GuideGesture, GuideGroup},
     commands::{CommandCanon, CommandScope, CommandSpec, Shortcut, ShortcutKey, ShortcutModifiers},
 };
 
@@ -55,50 +59,66 @@ const EDICTS: [CommandSpec<Edict, Context>; 2] = [
     .with_default_shortcuts(&CHECK_ALL),
 ];
 
-const MAP: &[GuideGesture] = &[
-    GuideGesture::new(
-        "Read the trail",
-        "Triangles mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
-        &[],
-    ),
-    GuideGesture::new("Pan map", "Drag the map to move it.", &[]),
-    GuideGesture::new("Zoom map", "Scroll over the map to zoom.", &[]),
-    GuideGesture::new("Zoom map", "Pinch to zoom around your fingers.", &[]).cued("PINCH"),
-    GuideGesture::new(
-        "Show all parcels",
-        "After moving the map, choose Show all parcels to fit their locations again.",
-        &[],
-    ),
-    GuideGesture::new(
-        "Open parcel details",
-        "Select its symbol, or choose Parcels without a location to find it by number.",
-        &[],
-    ),
-    GuideGesture::new(
-        "Show symbol fields",
-        "Hold Alt (Option on Mac) to set each symbol’s tracking number, carrier and expected day beside it. Select a number to open the carrier’s tracking page.",
-        &[],
-    ),
-];
-const PARCEL: &[GuideGesture] = &[
-    GuideGesture::new(
-        "Read tracking history",
-        "Scroll through the scans, or follow the tracking link.",
-        &[],
-    ),
-    GuideGesture::new(
-        "Check parcel",
-        "Choose Check now to ask about it at once.",
-        &[],
-    ),
-    GuideGesture::new(
-        "Remove parcel",
-        "Choose Remove parcel to stop tracking it.",
-        &[],
-    ),
+const TRAIL: GuideGesture = GuideGesture::new(
+    "Read the trail",
+    "Triangles mark past stops. Before delivery, a dashed line leads to the destination if it can be placed.",
+    &[],
+);
+const PAN: GuideGesture = GuideGesture::new("Pan map", "Drag the map to move it.", &[]);
+const SCROLL: GuideGesture = GuideGesture::new("Zoom map", "Scroll over the map to zoom.", &[]);
+const PINCH: GuideGesture =
+    GuideGesture::new("Zoom map", "Pinch to zoom around your fingers.", &[]).cued("PINCH");
+const FIT: GuideGesture = GuideGesture::new(
+    "Show all parcels",
+    "After moving the map, choose Show all parcels to fit their locations again.",
+    &[],
+);
+const OPEN: GuideGesture = GuideGesture::new(
+    "Open parcel details",
+    "Select its symbol, or choose Parcels without a location to find it by number.",
+    &[],
+);
+/// A held modifier is not a Shortcut; the guide cannot filter this row itself, so it comes last.
+const FIELDS: GuideGesture = GuideGesture::new(
+    "Show symbol fields",
+    "Hold Alt (Option on Mac) to set each symbol’s tracking number, carrier and expected day beside it. Select a number to open the carrier’s tracking page.",
+    &[],
+);
+const MAP_POINTER: [GuideGesture; 7] = [TRAIL, PAN, SCROLL, PINCH, FIT, OPEN, FIELDS];
+const MAP_TOUCH: [GuideGesture; 6] = [TRAIL, PAN, PINCH, FIT, OPEN, FIELDS];
+
+const HISTORY: GuideGesture = GuideGesture::new(
+    "Read tracking history",
+    "Scroll through the scans, or follow the tracking link.",
+    &[],
+);
+const CHECK: GuideGesture = GuideGesture::new(
+    "Check parcel",
+    "Choose Check now to ask about it at once.",
+    &[],
+);
+const REMOVE: GuideGesture = GuideGesture::new(
+    "Remove parcel",
+    "Choose Remove parcel to stop tracking it.",
+    &[],
+);
+const PARCEL_POINTER: [GuideGesture; 4] = [
+    HISTORY,
+    CHECK,
+    REMOVE,
     GuideGesture::new(
         "Close details",
         "Click outside the details to return to the map.",
+        &[],
+    ),
+];
+const PARCEL_TOUCH: [GuideGesture; 4] = [
+    HISTORY,
+    CHECK,
+    REMOVE,
+    GuideGesture::new(
+        "Close details",
+        "Tap outside the details, or press Back, to return to the map.",
         &[],
     ),
 ];
@@ -109,11 +129,28 @@ const ENTRY: &[GuideGesture] = &[GuideGesture::new(
 )];
 
 pub fn map_guide(ctx: &egui::Context) -> GuideGroup {
-    // A held modifier is not a Shortcut; the guide cannot filter this row itself.
-    let count = MAP.len() - usize::from(!eternalist_apps::Capabilities::of(ctx).keyboard);
-    GuideGroup::new("MAP", &MAP[..count])
+    let capabilities = Capabilities::of(ctx);
+    let rows: &'static [GuideGesture] = if capabilities.pointer {
+        &MAP_POINTER
+    } else {
+        &MAP_TOUCH
+    };
+    GuideGroup::new(
+        "MAP",
+        &rows[..rows.len() - usize::from(!capabilities.keyboard)],
+    )
 }
-pub const PARCEL_GUIDE: GuideGroup = GuideGroup::new("PARCEL DETAILS", PARCEL);
+
+pub fn parcel_guide(ctx: &egui::Context) -> GuideGroup {
+    GuideGroup::new(
+        "PARCEL DETAILS",
+        if Capabilities::of(ctx).pointer {
+            &PARCEL_POINTER
+        } else {
+            &PARCEL_TOUCH
+        },
+    )
+}
 pub const ENTRY_GUIDE: GuideGroup = GuideGroup::new("ADD PARCEL", ENTRY);
 
 pub fn canon() -> &'static CommandCanon<Edict, Context> {
@@ -122,8 +159,15 @@ pub fn canon() -> &'static CommandCanon<Edict, Context> {
 }
 
 pub fn empty_hint(ui: &Ui) {
-    let add = canon().shortcuts(Edict::AddParcel)[0].label(ui.ctx());
-    let hint = chip(ui, format!("{add} to add a parcel · ? for shortcuts"));
+    let hint = chip(
+        ui,
+        if Capabilities::of(ui.ctx()).keyboard {
+            let add = canon().shortcuts(Edict::AddParcel)[0].label(ui.ctx());
+            format!("{add} to add a parcel · ? for shortcuts")
+        } else {
+            "Choose + to add a parcel".to_owned()
+        },
+    );
     #[cfg(feature = "egui-test")]
     eternalist_apps::witness::rect(ui.ctx(), trackie_contract::EMPTY_HINT, hint);
     #[cfg(not(feature = "egui-test"))]
@@ -152,6 +196,40 @@ fn chip(ui: &Ui, line: String) -> egui::Rect {
                 .inner_margin(egui::Margin::symmetric(10, 5))
                 .show(ui, |ui| ui.label(chrome::muted(line)).rect)
                 .inner
+        })
+        .inner
+}
+
+/// The actuators a keyboardless hand reaches for at the map's lower right: Add parcel, Help,
+/// and, while any parcel is still travelling, Check all parcels.
+pub fn dock(
+    ui: &Ui,
+    guide: &mut CommandGuide,
+    water: &mut Surface,
+    travelling: bool,
+) -> Option<Edict> {
+    Area::new(Id::new("trackie-dock"))
+        .order(Order::Foreground)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -48.0))
+        .show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                let check = travelling.then(|| ui.button(canon().spec(Edict::CheckAll).label()));
+                let help = guide.activator(ui);
+                water.monoglyph(&help);
+                let add = Monoglyph::symbol(Symbol::Add)
+                    .size(MechanismSize::Large)
+                    .show(ui)
+                    .on_hover_text(canon().spec(Edict::AddParcel).label());
+                water.monoglyph(&add);
+                if add.clicked() {
+                    Some(Edict::AddParcel)
+                } else if check.is_some_and(|check| check.clicked()) {
+                    Some(Edict::CheckAll)
+                } else {
+                    None
+                }
+            })
+            .inner
         })
         .inner
 }

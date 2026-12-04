@@ -1,6 +1,6 @@
 //! A private headless browser, driven through its `--remote-debugging-pipe`.
 
-use std::collections::VecDeque;
+use std::env::{split_paths, var_os};
 use std::ffi::OsString;
 use std::fs::{File, create_dir_all, remove_dir_all};
 use std::io::{self, BufRead as _, BufReader, ErrorKind, Write as _};
@@ -12,14 +12,48 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::{Builder, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail};
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use serde::{Deserialize, de::DeserializeOwned, de::IgnoredAny};
 use serde_json::{Value, json};
 
+use super::{Lens, rest};
+use crate::paths;
+
+const BROWSERS: [&str; 5] = [
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "chrome",
+];
+
 /// Chromium reads protocol commands on descriptor 3 and answers on 4. The shell moves
 /// the two pipes there, frees the standard streams, and becomes the browser.
 const BOARD: &str = r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>/dev/null"#;
+
+/// Runs `sight` on a tab of a private browser that presents itself as headed, then ends the
+/// browser.
+pub fn peer<R>(
+    deadline: Instant,
+    sight: impl FnOnce(&mut Tab<'_, '_>) -> Result<R, crate::Failure>,
+) -> Result<R, crate::Failure> {
+    let path = var_os("PATH").unwrap_or_default();
+    let binary = BROWSERS
+        .iter()
+        .flat_map(|name| split_paths(&path).map(move |directory| directory.join(name)))
+        .find(|candidate| candidate.is_file())
+        .context("no Chromium or Chrome browser on PATH")?;
+    let berth = Berth::claim(paths()?.cache_dir())?;
+    // Both carriers refuse a browser whose user agent says it is headless, and only a
+    // running browser reports its user agent: the first launch asks for it, the second
+    // presents it without that word.
+    let agent = Browser::launch(&binary, &berth, None, deadline)?
+        .user_agent()?
+        .replace("Headless", "");
+    let mut browser = Browser::launch(&binary, &berth, Some(&agent), deadline)?;
+    sight(&mut browser.open()?)
+}
 
 /// Exclusive use of the browser profile: one browser at a time across processes.
 pub struct Berth {
@@ -87,36 +121,13 @@ enum Frame {
         result: Value,
         error: Option<Fault>,
     },
-    Event(Event),
-    /// An event no lookup reads.
-    Other(IgnoredAny),
+    /// An event, which no lookup reads.
+    Event(IgnoredAny),
 }
 
 #[derive(Deserialize)]
 struct Fault {
     message: String,
-}
-
-/// The network events a lookup reads.
-#[derive(Deserialize)]
-#[serde(tag = "method", content = "params")]
-pub enum Event {
-    #[serde(rename = "Network.responseReceived", rename_all = "camelCase")]
-    Response {
-        request_id: String,
-        r#type: String,
-        response: Response,
-    },
-    #[serde(rename = "Network.loadingFinished", rename_all = "camelCase")]
-    Finished { request_id: String },
-    #[serde(rename = "Network.loadingFailed", rename_all = "camelCase")]
-    Failed { request_id: String },
-}
-
-#[derive(Deserialize)]
-pub struct Response {
-    pub url: String,
-    pub status: u16,
 }
 
 pub struct Browser<'berth> {
@@ -125,7 +136,6 @@ pub struct Browser<'berth> {
     reader: Option<JoinHandle<()>>,
     group: Group,
     serial: u64,
-    backlog: VecDeque<Event>,
     deadline: Instant,
     berth: PhantomData<&'berth Berth>,
 }
@@ -179,7 +189,6 @@ impl<'berth> Browser<'berth> {
             reader: Some(reader),
             group,
             serial: 0,
-            backlog: VecDeque::new(),
             deadline,
             berth: PhantomData,
         })
@@ -245,8 +254,7 @@ impl<'berth> Browser<'berth> {
                     return serde_json::from_value(result)
                         .with_context(|| format!("unrecognized {method} reply"));
                 }
-                Frame::Reply { .. } | Frame::Other(_) => {}
-                Frame::Event(event) => self.backlog.push_back(event),
+                Frame::Reply { .. } | Frame::Event(_) => {}
             }
         }
     }
@@ -279,14 +287,23 @@ pub struct Tab<'browser, 'berth> {
 }
 
 impl Tab<'_, '_> {
-    /// Starts reporting the tab's network traffic through [`Self::event`].
-    pub fn watch(&mut self) -> Result<()> {
-        self.call::<IgnoredAny>("Network.enable", json!({}))?;
+    fn call<R: DeserializeOwned>(&mut self, method: &'static str, params: Value) -> Result<R> {
+        self.browser.call(Some(&self.session), method, params)
+    }
+}
+
+impl Lens for Tab<'_, '_> {
+    fn prelude(&mut self, script: &str) -> Result<()> {
+        // Chromium keeps the script only for a tab whose page domain is enabled.
+        self.call::<IgnoredAny>("Page.enable", json!({}))?;
+        self.call::<IgnoredAny>(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": script }),
+        )?;
         Ok(())
     }
 
-    /// Returns once the document at `address` replaces the current one.
-    pub fn navigate(&mut self, address: &str) -> Result<()> {
+    fn navigate(&mut self, address: &str) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Navigation {
@@ -299,7 +316,7 @@ impl Tab<'_, '_> {
         }
     }
 
-    pub fn evaluate<T: DeserializeOwned>(&mut self, expression: &str) -> Result<T> {
+    fn evaluate<T: DeserializeOwned>(&mut self, expression: &str) -> Result<T> {
         #[derive(Deserialize)]
         struct Evaluation<T> {
             result: Remote<T>,
@@ -317,45 +334,7 @@ impl Tab<'_, '_> {
         Ok(value)
     }
 
-    /// The next watched network event.
-    pub fn event(&mut self) -> Result<Event> {
-        loop {
-            match self.browser.backlog.pop_front() {
-                Some(event) => return Ok(event),
-                None => match self.browser.receive()? {
-                    Frame::Reply { .. } | Frame::Other(_) => {}
-                    Frame::Event(event) => return Ok(event),
-                },
-            }
-        }
-    }
-
-    /// The text body of a response whose loading has finished.
-    pub fn body(&mut self, request: &str) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Body {
-            body: String,
-            base64_encoded: bool,
-        }
-        let Body {
-            body,
-            base64_encoded,
-        } = self.call("Network.getResponseBody", json!({ "requestId": request }))?;
-        ensure!(!base64_encoded, "the response body is not text");
-        Ok(body)
-    }
-
-    pub fn rest(&self, pause: Duration) -> Result<()> {
-        ensure!(
-            Instant::now() + pause < self.browser.deadline,
-            "the browser did not finish in time"
-        );
-        sleep(pause);
-        Ok(())
-    }
-
-    fn call<R: DeserializeOwned>(&mut self, method: &'static str, params: Value) -> Result<R> {
-        self.browser.call(Some(&self.session), method, params)
+    fn rest(&self, pause: Duration) -> Result<()> {
+        rest(pause, self.browser.deadline)
     }
 }

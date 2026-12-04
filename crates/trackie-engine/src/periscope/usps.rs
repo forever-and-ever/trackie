@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use jiff::civil::{Date, DateTime};
 use scraper::{Html, Selector};
 
-use super::browser::Tab;
+use super::Lens;
 use crate::{Failure, History, Scan, TrackingNumber, When, radar::text};
 
 pub const NAME: &str = "USPS";
@@ -14,19 +14,19 @@ pub const NAME: &str = "USPS";
 const PROBE: &str = "document.readyState === 'loading' ? null : \
     document.querySelector('#trackingNum') ? document.documentElement.outerHTML : ''";
 
-pub fn sight(tab: &mut Tab<'_, '_>, number: &TrackingNumber) -> Result<History, Failure> {
+pub fn sight(lens: &mut impl Lens, number: &TrackingNumber) -> Result<History, Failure> {
     let address = format!("https://tools.usps.com/go/TrackConfirmAction?tLabels={number}");
     // USPS answers a new browser with a page of scripts alone; the tracking page comes
     // on a later navigation. Three navigations without it are a refusal.
     for navigation in 0..3 {
         if navigation > 0 {
-            tab.rest(Duration::from_secs(2))?;
+            lens.rest(Duration::from_secs(2))?;
         }
-        tab.navigate(&address)?;
+        lens.navigate(&address)?;
         let page = loop {
-            match tab.evaluate::<Option<String>>(PROBE)? {
+            match lens.evaluate::<Option<String>>(PROBE)? {
                 Some(page) => break page,
-                None => tab.rest(Duration::from_millis(200))?,
+                None => lens.rest(Duration::from_millis(200))?,
             }
         };
         if !page.is_empty() {
@@ -120,7 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_status_summary_and_dated_steps() {
+    fn reads_the_status_and_dated_steps() {
         let history = decode(
             include_str!("../../tests/fixtures/usps-tracking.html"),
             String::new(),

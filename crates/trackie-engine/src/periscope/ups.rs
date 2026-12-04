@@ -1,48 +1,69 @@
+use std::time::Duration;
+
 use anyhow::{Context as _, Result, anyhow};
 use jiff::civil::{Date, Time};
 use serde::Deserialize;
 
-use super::browser::{Event, Response, Tab};
+use super::Lens;
 use crate::{Expected, Failure, History, Scan, TrackingNumber, When};
 
 pub const NAME: &str = "UPS";
 const PAGE: &str = "https://www.ups.com/track";
-const API: &str = "https://webapis.ups.com/track/api/Track/GetStatus";
-
-pub fn sight(tab: &mut Tab<'_, '_>, number: &TrackingNumber) -> Result<History, Failure> {
-    let address = format!("{PAGE}?loc=en_US&tracknum={number}&requester=ST/trackdetails");
-    tab.watch()?;
-    tab.navigate(&address)?;
-    // The page asks the tracking API itself; only the answer to that request is read.
-    let request = loop {
-        let Event::Response {
-            request_id,
-            r#type,
-            response: Response { url, status },
-        } = tab.event()?
-        else {
-            continue;
-        };
-        let answer = url.starts_with(API) && r#type != "Preflight";
-        match status {
-            200 if answer => break request_id,
-            403 | 429 if answer || (r#type == "Document" && url.starts_with(PAGE)) => {
-                return Err(Failure::Refused(NAME));
-            }
-            _ if answer => return Err(anyhow!("UPS tracking answered HTTP {status}").into()),
-            _ => {}
-        }
+/// Keeps the tracking API's answer to the page, as `window.trackieAnswer`, before the page's own
+/// scripts can ask.
+const SPY: &str = r"(() => {
+    const API = 'https://webapis.ups.com/track/api/Track/GetStatus';
+    const asks = (url) => new URL(url, location.href).href.startsWith(API);
+    const keep = (status, body) => { window.trackieAnswer = { status, body }; };
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        if (asks(url)) this.addEventListener('loadend', () => keep(this.status, this.responseText));
+        return open.call(this, method, url, ...rest);
     };
+    const fetch = window.fetch;
+    window.fetch = async (...request) => {
+        const response = await fetch(...request);
+        if (asks(response.url)) response.clone().text().then((body) => keep(response.status, body));
+        return response;
+    };
+})();";
+/// The kept answer; else, once the page has loaded with an error status, that status alone;
+/// else `null`.
+const PROBE: &str = "window.trackieAnswer ?? (() => {
+    const status = performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0;
+    return document.readyState === 'complete' && status >= 400 ? { status, body: null } : null;
+})()";
+
+/// What the page heard: the API's answer, or the page's own refusal without a body.
+#[derive(Deserialize)]
+struct Heard {
+    status: u16,
+    body: Option<String>,
+}
+
+pub fn sight(lens: &mut impl Lens, number: &TrackingNumber) -> Result<History, Failure> {
+    let address = format!("{PAGE}?loc=en_US&tracknum={number}&requester=ST/trackdetails");
+    lens.prelude(SPY)?;
+    lens.navigate(&address)?;
+    // The page asks the tracking API itself; only the answer to that request is read.
     loop {
-        match tab.event()? {
-            Event::Finished { request_id } if request_id == request => break,
-            Event::Failed { request_id } if request_id == request => {
-                return Err(anyhow!("the UPS tracking answer did not arrive").into());
+        match lens.evaluate::<Option<Heard>>(PROBE)? {
+            None => lens.rest(Duration::from_millis(200))?,
+            Some(Heard {
+                status: 403 | 429, ..
+            }) => return Err(Failure::Refused(NAME)),
+            Some(Heard {
+                status: 200,
+                body: Some(body),
+            }) => return decode(&body, address),
+            Some(Heard { status, body: None }) => {
+                return Err(anyhow!("the UPS tracking page answered HTTP {status}").into());
             }
-            _ => {}
+            Some(Heard { status, .. }) => {
+                return Err(anyhow!("UPS tracking answered HTTP {status}").into());
+            }
         }
     }
-    decode(&tab.body(&request)?, address)
 }
 
 #[derive(Deserialize)]

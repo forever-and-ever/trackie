@@ -8,6 +8,7 @@ profile = "platform-bound"
 
 [coordinates]
 release-tested = ["linux-x86_64"]
+supported = ["android-aarch64"]
 
 [delivery]
 linux = "cargo"
@@ -43,3 +44,10 @@ run = ["scripts/prove-runtime"]
 setup = "x11"
 coordinates = ["linux-x86_64"]
 timeout-minutes = 45
+
+[[proofs]]
+name = "host-android"
+laws = ["host"]
+run = ["bash", "scripts/prove-android"]
+coordinates = ["android-aarch64"]
+timeout-minutes = 60

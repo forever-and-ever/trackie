@@ -38,6 +38,8 @@ pub struct Presentation {
 
 /// Parcels whose latest stops fall within this many points share one symbol.
 const CLUSTER: f32 = 22.0;
+/// The least target a fingertip can be asked to hit.
+const FINGERTIP: egui::Vec2 = vec2(44.0, 44.0);
 
 struct Plot {
     symbol: Symbol,
@@ -279,11 +281,18 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked], amplified: bool) -> Pr
         }
     }
 
+    let reach = if Capabilities::of(ui.ctx()).touch {
+        FINGERTIP
+    } else {
+        egui::Vec2::ZERO
+    };
     let mut selected = None;
     for group in &grouped {
         let nearby = &group.tracks;
         let first = &tracks[nearby[0]].parcel;
-        let rect = group.symbol.grip().intersect(frame.rect);
+        let grip = group.symbol.grip();
+        let rect =
+            Rect::from_center_size(grip.center(), grip.size().max(reach)).intersect(frame.rect);
         if !rect.is_positive() {
             continue;
         }

@@ -1,26 +1,33 @@
-//! Reads a carrier's own tracking page through a private browser.
+//! Reads a carrier's own tracking page through a private browser: a headless Chromium on a
+//! desktop, the system `WebView` on Android.
 
+#[cfg(not(target_os = "android"))]
 mod browser;
 mod ups;
 mod usps;
+#[cfg(target_os = "android")]
+mod webview;
 
-use std::env::{split_paths, var_os};
 use std::time::{Duration, Instant};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, Result};
+use serde::de::DeserializeOwned;
 
-use self::browser::{Berth, Browser};
-use crate::{Carrier, Failure, History, Provider, TrackingNumber, paths};
+use crate::{Carrier, Failure, History, Provider, TrackingNumber};
 
-const BROWSERS: [&str; 5] = [
-    "chromium",
-    "chromium-browser",
-    "google-chrome",
-    "google-chrome-stable",
-    "chrome",
-];
-/// Bounds one lookup: both browser launches and every wait on the carrier.
+/// Bounds one lookup: starting the browser and every wait on the carrier.
 const BOUND: Duration = Duration::from_secs(45);
+
+/// What a carrier's reader asks of a browser tab. Every wait ends at the lookup's deadline.
+trait Lens {
+    /// Runs `script` at the start of every later document, before the page's own scripts.
+    fn prelude(&mut self, script: &str) -> Result<()>;
+    /// Returns once the document at `address` replaces the current one.
+    fn navigate(&mut self, address: &str) -> Result<()>;
+    /// The value of `expression` in the current document.
+    fn evaluate<T: DeserializeOwned>(&mut self, expression: &str) -> Result<T>;
+    fn rest(&self, pause: Duration) -> Result<()>;
+}
 
 /// A carrier whose own tracking page Trackie reads.
 #[derive(Clone, Copy)]
@@ -44,6 +51,13 @@ impl Quarry {
             Self::Usps => usps::NAME,
         }
     }
+
+    fn sight(self, lens: &mut impl Lens, number: &TrackingNumber) -> Result<History, Failure> {
+        match self {
+            Self::Ups => ups::sight(lens, number),
+            Self::Usps => usps::sight(lens, number),
+        }
+    }
 }
 
 pub struct Periscope;
@@ -55,25 +69,20 @@ impl Provider for Periscope {
 
     fn lookup(&self, number: &TrackingNumber, carrier: &Carrier) -> Result<History, Failure> {
         let quarry = Quarry::of(carrier).context("Trackie reads no page of this carrier")?;
-        let path = var_os("PATH").unwrap_or_default();
-        let binary = BROWSERS
-            .iter()
-            .flat_map(|name| split_paths(&path).map(move |directory| directory.join(name)))
-            .find(|candidate| candidate.is_file())
-            .context("no Chromium or Chrome browser on PATH")?;
-        let berth = Berth::claim(paths()?.cache_dir())?;
         let deadline = Instant::now() + BOUND;
-        // Both carriers refuse a browser whose user agent says it is headless, and only a
-        // running browser reports its user agent: the first launch asks for it, the second
-        // presents it without that word.
-        let agent = Browser::launch(&binary, &berth, None, deadline)?
-            .user_agent()?
-            .replace("Headless", "");
-        let mut browser = Browser::launch(&binary, &berth, Some(&agent), deadline)?;
-        let mut tab = browser.open()?;
-        match quarry {
-            Quarry::Ups => ups::sight(&mut tab, number),
-            Quarry::Usps => usps::sight(&mut tab, number),
-        }
+        #[cfg(not(target_os = "android"))]
+        return browser::peer(deadline, |tab| quarry.sight(tab, number));
+        #[cfg(target_os = "android")]
+        return quarry.sight(&mut webview::WebLens::open(deadline)?, number);
     }
+}
+
+/// Waits `pause` unless that would outlast `deadline`.
+fn rest(pause: Duration, deadline: Instant) -> Result<()> {
+    anyhow::ensure!(
+        Instant::now() + pause < deadline,
+        "the browser did not finish in time"
+    );
+    std::thread::sleep(pause);
+    Ok(())
 }
