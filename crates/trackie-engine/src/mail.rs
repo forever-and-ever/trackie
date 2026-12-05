@@ -43,8 +43,15 @@ pub struct Mailbox {
     password: String,
     #[serde(default)]
     security: Security,
+    /// The folder watched, spelled as the server spells it.
+    #[serde(default = "inbox")]
+    folder: String,
     /// The GGUF language model that describes parcels; without one the sender's name does.
     model: Option<PathBuf>,
+}
+
+fn inbox() -> String {
+    "INBOX".to_owned()
 }
 
 impl Mailbox {
@@ -72,7 +79,7 @@ impl Mailbox {
     }
 
     fn address(&self) -> String {
-        format!("{}@{}:{}", self.user, self.host, self.port)
+        format!("{}@{}:{}/{}", self.user, self.host, self.port, self.folder)
     }
 
     fn open(&self, pin: Option<&[u8]>) -> Result<(Session, Option<Vec<u8>>)> {
@@ -86,16 +93,18 @@ impl Mailbox {
         )
     }
 
-    /// The letters of the last `days` days that name tracking numbers. Trusts whatever
-    /// certificate a loopback server presents and records nothing: a survey, not a watch.
-    pub fn survey(&self, days: i64) -> Result<Vec<Letter>> {
+    /// How many letters the last `days` days hold, and those of them that name tracking
+    /// numbers. Trusts whatever certificate a loopback server presents and records nothing:
+    /// a survey, not a watch.
+    pub fn survey(&self, days: i64) -> Result<(usize, Vec<Letter>)> {
         let (mut session, _) = self.open(None)?;
-        session.examine()?;
+        session.examine(&self.folder)?;
+        let messages = session.search(&since(days)?)?;
         let mut letters = Vec::new();
-        for message in session.search(&since(days)?)? {
+        for &message in &messages {
             letters.extend(session.fetch(message)?.as_deref().and_then(sift));
         }
-        Ok(letters)
+        Ok((messages.len(), letters))
     }
 }
 
@@ -171,7 +180,7 @@ fn watch(
     if let Ok(mut line) = line.lock() {
         *line = Some(session.socket()?);
     }
-    let validity = session.examine()?;
+    let validity = session.examine(&mailbox.folder)?;
     let mut unseen = if cursor.validity == validity {
         session.search(&after(cursor.seen))?
     } else {

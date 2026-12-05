@@ -24,15 +24,18 @@ fn main() -> Result<()> {
         .next()
         .context("usage: mail-tryout DAYS|LETTER.eml [MODEL.gguf ...]")?;
     let models: Vec<PathBuf> = args.map(PathBuf::from).collect();
-    let letters = if let Ok(days) = span.parse() {
+    let (surveyed, letters) = if let Ok(days) = span.parse() {
         let config = trackie_engine::paths()?.config_dir().join("mail.toml");
         Mailbox::read(&config)?
             .with_context(|| format!("no {}", config.display()))?
             .survey(days)?
     } else {
-        sift(&read(&span)?).into_iter().collect()
+        (1, sift(&read(&span)?).into_iter().collect())
     };
-    println!("{} letters name tracking numbers", letters.len());
+    println!(
+        "{} of {surveyed} letters name tracking numbers",
+        letters.len()
+    );
     for letter in &letters {
         for sighting in &letter.sightings {
             println!(

@@ -131,21 +131,24 @@ impl Session {
         self.stream.get_ref().sock.try_clone()
     }
 
-    /// Opens the inbox read-only and returns its `UIDVALIDITY`.
-    pub fn examine(&mut self) -> Result<u32> {
-        self.command("open the inbox", "EXAMINE INBOX")?
-            .iter()
-            .find_map(|line| {
-                let (_, rest) = line.text.split_once("[UIDVALIDITY ")?;
-                rest.split_once(']')?.0.parse().ok()
-            })
-            .context("the mail server gave the inbox no UIDVALIDITY")
+    /// Opens `folder` read-only and returns its `UIDVALIDITY`.
+    pub fn examine(&mut self, folder: &str) -> Result<u32> {
+        self.command(
+            "open the mail folder",
+            &format!("EXAMINE {}", quoted(folder)?),
+        )?
+        .iter()
+        .find_map(|line| {
+            let (_, rest) = line.text.split_once("[UIDVALIDITY ")?;
+            rest.split_once(']')?.0.parse().ok()
+        })
+        .context("the mail server gave the folder no UIDVALIDITY")
     }
 
     /// The message numbers matching `criteria`, ascending.
     pub fn search(&mut self, criteria: &str) -> Result<Vec<u32>> {
         let mut found: Vec<u32> = self
-            .command("search the inbox", &format!("UID SEARCH {criteria}"))?
+            .command("search the mail folder", &format!("UID SEARCH {criteria}"))?
             .iter()
             .filter_map(|line| line.text.strip_prefix("* SEARCH"))
             .flat_map(str::split_ascii_whitespace)
@@ -286,7 +289,7 @@ fn quoted(text: &str) -> Result<String> {
         .bytes()
         .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
     {
-        bail!("the mail login must be plain ASCII");
+        bail!("the mail login and folder must be plain ASCII");
     }
     Ok(format!(
         "\"{}\"",

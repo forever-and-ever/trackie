@@ -45,7 +45,8 @@ password = "…"
 The connection turns to TLS by STARTTLS, or from its start with `security = "tls"`. A
 loopback server, such as Proton Mail Bridge, is trusted by the certificate it first
 presents. Trackie opens the inbox read-only and marks nothing read; its first watch
-looks back 14 days.
+looks back 14 days. If letters leave your inbox before Trackie can see them, name a
+folder that keeps them, as the server spells it: `folder = "All Mail"`.
 
 A number counts where a carrier's own link names it, or where it has a carrier's
 format and checksum and stands beside a word of shipping; one made of digits alone
