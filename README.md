@@ -53,7 +53,8 @@ format and checksum and stands beside a word of shipping; one made of digits alo
 counts only if the letter also names its carrier. Each becomes a proposal under
 **proposed parcels** at the map's upper right: **Track** enters the parcel under the
 description shown, **Dismiss** drops it, and neither number is proposed again. No
-carrier is asked about a proposal before you track it.
+carrier is asked about a proposal before you track it. While a proposal waits, the
+tray icon is lit: the parcel shows as a hole in an amber plate.
 
 A proposal is described by its sender's name. Given `model = "/path/to/model.gguf"`,
 with `llama-server` and `bwrap` on `PATH`, a local language model reads each such

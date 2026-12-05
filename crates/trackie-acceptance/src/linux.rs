@@ -173,7 +173,8 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     Ok(())
 }
 
-/// A proposal reaches the map's tools, and tracking it enters its parcel as described.
+/// A proposal lights the tray's lamp and reaches the map's tools; tracking it enters its
+/// parcel as described and rests the lamp.
 fn verify_proposal(
     testbed: &Testbed,
     app: &Application<'_>,
@@ -181,6 +182,9 @@ fn verify_proposal(
     probe: &mut Probe<Observation>,
     artifacts: Option<&Path>,
 ) -> Result<()> {
+    let x11 = testbed.x11()?;
+    let tray = x11.wait_window_query(app, WindowQuery::title_exact("Trackie tray"), WAIT)?;
+    let resting = x11.capture(&tray)?;
     let proposed = testbed.launch(AppCommand::new(current_exe()?).arg("--propose-fixture"))?;
     let exit = proposed.wait(WAIT)?;
     ensure!(exit.success(), "fixture proposal failed: {exit:#?}");
@@ -188,15 +192,25 @@ fn verify_proposal(
     let (x, y) = settled_anchor(probe, app, PROPOSALS)?.center();
     let _ = session.click(x, y, Button::Primary)?;
     let track = settled_anchor(probe, app, &proposal(THIRD))?;
+    let lit = x11.capture(&tray)?;
+    ensure!(
+        lit.difference(&resting, 8)? > 0.25,
+        "the tray's lamp did not light for the proposal"
+    );
     if let Some(artifacts) = artifacts {
         session
             .capture()?
             .save_png(artifacts.join("proposals.png"))?;
+        resting.save_png(artifacts.join("tray-resting.png"))?;
+        lit.save_png(artifacts.join("tray-lit.png"))?;
     }
     let (x, y) = track.center();
     let _ = session.click(x, y, Button::Primary)?;
     probe.wait(app, WAIT, "tracked proposal became a parcel", |frame| {
         frame.state.parcels == 2 && frame.anchor(PROPOSALS).is_none()
+    })?;
+    app.wait_until(WAIT, "the tray's lamp to rest", || {
+        Ok(x11.capture(&tray)?.difference(&resting, 8)? == 0.0)
     })?;
     let copy = tempdir()?;
     write(

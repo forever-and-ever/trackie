@@ -6,10 +6,16 @@ use std::sync::{
 use anyhow::Result;
 use eternalist_apps::{
     NativeWake, ProductIdentity,
-    tray::{Signal, Tray, TrayImage, TraySpec},
+    tray::{Signal, Tray, TrayFace, TraySpec},
 };
 
-const EDGE: u32 = 22;
+/// The parcel's lid, left face, right face and tape.
+const INKS: [(char, [u8; 3]); 4] = [
+    ('l', [230, 192, 132]),
+    ('p', [184, 141, 85]),
+    ('s', [122, 91, 53]),
+    ('t', [47, 181, 166]),
+];
 
 pub struct Presence {
     tray: Tray,
@@ -25,7 +31,20 @@ impl Presence {
         let tray = Tray::raise(
             TraySpec {
                 product,
-                image: TrayImage::from_rgba(icon(), EDGE, EDGE)?,
+                resting: TrayFace::engrave(
+                    [
+                        include_str!("tray/resting-16.mask"),
+                        include_str!("tray/resting-24.mask"),
+                    ],
+                    &INKS,
+                )?,
+                lit: Some(TrayFace::engrave(
+                    [
+                        include_str!("tray/lit-16.mask"),
+                        include_str!("tray/lit-24.mask"),
+                    ],
+                    &[],
+                )?),
                 reveal_label: "Show Trackie",
                 quit_label: "Quit Trackie",
             },
@@ -51,21 +70,11 @@ impl Presence {
     pub fn quit(&self) -> bool {
         self.quit.load(Ordering::Acquire)
     }
-}
 
-fn icon() -> Vec<u8> {
-    let mut pixels = Vec::new();
-    for y in 0..EDGE {
-        for x in 0..EDGE {
-            let rgba = match (x, y) {
-                (2..=19, 4..=18) if x == 2 || x == 19 || y == 4 || y == 18 => [74, 43, 24, 255],
-                (3..=18, 5..=17) if (10..=11).contains(&x) => [117, 72, 35, 255],
-                (3..=18, 5..=17) if y > 12 => [188, 125, 66, 255],
-                (3..=18, 5..=17) => [231, 179, 109, 255],
-                _ => [0, 0, 0, 0],
-            };
-            pixels.extend(rgba);
+    /// Lights the tray's lamp while the book holds news the window may not be showing.
+    pub fn set_lamp(&self, lit: bool) {
+        if let Err(fault) = self.tray.set_lamp(lit) {
+            eprintln!("could not set Trackie’s tray lamp: {fault:#}");
         }
     }
-    pixels
 }

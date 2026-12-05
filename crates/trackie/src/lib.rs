@@ -174,6 +174,10 @@ impl Tracker {
                     }
                 }
                 self.worker_fault = None;
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                if let Some(presence) = &self.presence {
+                    presence.set_lamp(!projection.proposals.is_empty());
+                }
                 self.projection = Some(projection);
                 self.canvas.update_fit();
             }
@@ -366,6 +370,12 @@ impl NativeApp for Tracker {
         }
     }
 
+    /// The bookkeeper wakes the host for each book it publishes; absorbing it here keeps the
+    /// tray's lamp true while the window is hidden.
+    fn woken(&mut self) {
+        self.publish();
+    }
+
     fn close_requested(&mut self) -> CloseDisposition {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if self.presence.as_ref().is_some_and(Presence::available) {
@@ -377,7 +387,7 @@ impl NativeApp for Tracker {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn take_reveal_request(&mut self) -> bool {
         let revealed = self.presence.as_ref().is_some_and(Presence::reveal);
-        // A window revealed while proposals wait opens on them.
+        // The lit lamp promised proposals; the revealed window opens on them.
         if revealed
             && self.selected.is_none()
             && self.entry.is_none()
