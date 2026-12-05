@@ -3,9 +3,11 @@ use std::thread::scope;
 use std::time::Duration;
 
 use crate::{
-    Book, Carrier, Failure, History, NumberFault, Provider, Scan, Sources, TrackingNumber, When,
+    Book, Carrier, Failure, History, NumberFault, Proposal, Provider, Scan, Sources,
+    TrackingNumber, When,
 };
 use anyhow::{Context as _, anyhow};
+use jiff::Timestamp;
 use tempfile::tempdir;
 
 struct Delayed {
@@ -93,13 +95,13 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
         let worker = workers.spawn(|| {
             let delayed = Delayed { reserved, complete };
             let mut first = Book::open(state.path()).expect("first connection");
-            first.add(&number, &Sources::new(&[&delayed]))
+            first.add(&number, None, &Sources::new(&[&delayed]))
         });
         entered
             .recv_timeout(Duration::from_secs(10))
             .expect("reserved attempt");
         let pending = second
-            .add(&number, &Sources::new(&[&Unreachable("Fixture")]))
+            .add(&number, None, &Sources::new(&[&Unreachable("Fixture")]))
             .expect_err("reservation excludes CLI duplicate");
         assert!(pending.to_string().contains("current check"));
         let first_id = second.parcels().expect("read book")[0].id;
@@ -107,7 +109,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
             .remove(first_id)
             .expect("remove parcel during refresh");
         second
-            .add(&number, &Sources::new(&[&Delivered("Fixture")]))
+            .add(&number, None, &Sources::new(&[&Delivered("Fixture")]))
             .expect("replace parcel");
         release.send(()).expect("release stale lookup");
         worker
@@ -146,7 +148,7 @@ fn reservations_are_cross_process_and_cannot_resurrect_removed_parcels() {
     assert!(reopened.next_check().expect("deadline").is_none());
     let bad_digit = TrackingNumber::parse("1Z999AA10123456785").expect("number format");
     let error = second
-        .add(&bad_digit, &Sources::new(&[&Unreachable("Fixture")]))
+        .add(&bad_digit, None, &Sources::new(&[&Unreachable("Fixture")]))
         .expect_err("invalid checksum");
     assert!(matches!(
         error.downcast_ref::<NumberFault>(),
@@ -163,6 +165,7 @@ fn a_refusal_pauses_its_source_alone_across_connections() {
     let three = TrackingNumber::parse("9405511899223197428490").expect("sample number");
     book.add(
         &one,
+        None,
         &Sources::new(&[&Refusing("Carrier"), &Delivered("Fixture")]),
     )
     .expect("the next source answers after a refusal");
@@ -171,6 +174,7 @@ fn a_refusal_pauses_its_source_alone_across_connections() {
     let error = other
         .add(
             &two,
+            None,
             &Sources::new(&[&Unreachable("Carrier"), &Refusing("Fixture")]),
         )
         .expect_err("refusal by the last source");
@@ -178,6 +182,7 @@ fn a_refusal_pauses_its_source_alone_across_connections() {
     let error = other
         .add(
             &three,
+            None,
             &Sources::new(&[&Unreachable("Carrier"), &Unreachable("Fixture")]),
         )
         .expect_err("every source paused");
@@ -207,7 +212,7 @@ fn a_failed_check_is_retried_sooner_with_each_wait_doubling_up_to_the_interval()
     let number = TrackingNumber::parse("1Z999AA10123456784").expect("sample number");
     let wait = |book: &Book| book.next_check().expect("deadline").expect("undelivered");
 
-    book.add(&number, &Sources::new(&[&Unreachable("Fixture")]))
+    book.add(&number, None, &Sources::new(&[&Unreachable("Fixture")]))
         .expect_err("failed first check");
     let id = book.parcels().expect("read book")[0].id;
     assert!(wait(&book) <= Duration::from_mins(15));
@@ -223,4 +228,42 @@ fn a_failed_check_is_retried_sooner_with_each_wait_doubling_up_to_the_interval()
     assert_eq!(book.due().expect("due parcels"), 0);
     book.hasten().expect("hasten the book");
     assert_eq!(book.due().expect("due parcels"), 1);
+}
+
+#[test]
+fn a_number_is_proposed_once_whatever_its_verdict() {
+    let directory = tempdir().expect("temporary directory");
+    let mut book = Book::open(directory.path()).expect("open book");
+    let proposal = |raw: &str| {
+        let number = TrackingNumber::parse(raw).expect("sample number");
+        Proposal {
+            carrier: number.carrier().expect("sample carrier"),
+            number,
+            description: Some("  Bamboo flute ".to_owned()),
+            sender: "Hollow Reed Instruments".to_owned(),
+            sent: Timestamp::UNIX_EPOCH,
+        }
+    };
+    let (tracked, dismissed) = (
+        proposal("1Z999AA10123456784"),
+        proposal("9405511899223197428490"),
+    );
+    assert!(book.propose(&tracked).expect("propose"));
+    assert!(book.propose(&dismissed).expect("propose"));
+    assert!(!book.propose(&tracked).expect("propose again"));
+
+    book.accept(&tracked.number, "Shakuhachi").expect("accept");
+    book.decline(&dismissed.number).expect("decline");
+    assert!(book.proposals().expect("proposals").is_empty());
+    let parcels = book.parcels().expect("parcels");
+    let [parcel] = &parcels[..] else {
+        panic!("expected the accepted parcel alone");
+    };
+    assert_eq!(parcel.description.as_deref(), Some("Shakuhachi"));
+    assert_eq!(book.due().expect("due parcels"), 1);
+
+    // Later mail about either parcel, even one since removed, proposes nothing.
+    book.remove(parcel.id).expect("remove");
+    assert!(!book.propose(&tracked).expect("propose removed"));
+    assert!(!book.propose(&dismissed).expect("propose dismissed"));
 }

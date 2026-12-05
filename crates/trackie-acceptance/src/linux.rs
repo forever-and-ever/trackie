@@ -9,20 +9,24 @@ use anyhow::{Context as _, Result, ensure};
 use egui_tester::{
     AppCommand, Application, Button, Key, PixelRegion, Probe, Testbed, WindowQuery, X11Session,
 };
+use jiff::Timestamp;
 use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
 use trackie_contract::{
-    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, REMOVE,
-    destination, expected, first_stop, plot,
+    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, PROPOSALS, REMOVE,
+    destination, expected, first_stop, plot, proposal,
 };
 use trackie_engine::{
-    Book, Carrier, Expected, Failure, History, Provider, Scan, Sources, TrackingNumber, When,
-    register,
+    Book, Carrier, Expected, Failure, History, Proposal, Provider, Scan, Sources, TrackingNumber,
+    When, paths, register,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const FIRST: &str = "1Z999AA10123456784";
 const SECOND: &str = "1Z5R89390357567127";
+/// A parcel of a carrier whose page Trackie reads through no browser.
+const THIRD: &str = "986578788855";
+const LABEL: &str = "Bamboo flute";
 const DATA: &str = "xdg/data/trackie";
 const STORE: &str = "xdg/data/trackie/parcels.sqlite3";
 const WAIT: Duration = Duration::from_secs(12);
@@ -38,8 +42,24 @@ pub fn run() -> Result<()> {
         let number = args.next().context("fixture number required")?;
         return register(
             number.to_str().context("fixture number must be text")?,
+            None,
             &Sources::new(&[&Fixture]),
         );
+    }
+    if first == "--propose-fixture" {
+        // What the mail watch writes on sighting a number, without a mailbox.
+        let proposed = Book::open(paths()?.data_dir())?.propose(&Proposal {
+            number: TrackingNumber::parse(THIRD)?,
+            carrier: Carrier {
+                name: "FedEx".to_owned(),
+                tracking_url: None,
+            },
+            description: Some(LABEL.to_owned()),
+            sender: "Hollow Reed Instruments".to_owned(),
+            sent: Timestamp::UNIX_EPOCH,
+        })?;
+        ensure!(proposed, "the fixture proposal was not news to the book");
+        return Ok(());
     }
     let binary = PathBuf::from(first).canonicalize()?;
     let artifacts = args.next().map(PathBuf::from);
@@ -147,8 +167,53 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
     verify_activation(
         testbed, binary, &restart, &session, &mut probe, first_id, artifacts,
     )?;
+    verify_proposal(testbed, &restart, &session, &mut probe, artifacts)?;
     restart.terminate()?;
     tray_manager.terminate()?;
+    Ok(())
+}
+
+/// A proposal reaches the map's tools, and tracking it enters its parcel as described.
+fn verify_proposal(
+    testbed: &Testbed,
+    app: &Application<'_>,
+    session: &X11Session<'_, '_>,
+    probe: &mut Probe<Observation>,
+    artifacts: Option<&Path>,
+) -> Result<()> {
+    let proposed = testbed.launch(AppCommand::new(current_exe()?).arg("--propose-fixture"))?;
+    let exit = proposed.wait(WAIT)?;
+    ensure!(exit.success(), "fixture proposal failed: {exit:#?}");
+    proposed.terminate()?;
+    let (x, y) = settled_anchor(probe, app, PROPOSALS)?.center();
+    let _ = session.click(x, y, Button::Primary)?;
+    let track = settled_anchor(probe, app, &proposal(THIRD))?;
+    if let Some(artifacts) = artifacts {
+        session
+            .capture()?
+            .save_png(artifacts.join("proposals.png"))?;
+    }
+    let (x, y) = track.center();
+    let _ = session.click(x, y, Button::Primary)?;
+    probe.wait(app, WAIT, "tracked proposal became a parcel", |frame| {
+        frame.state.parcels == 2 && frame.anchor(PROPOSALS).is_none()
+    })?;
+    let copy = tempdir()?;
+    write(
+        copy.path().join("parcels.sqlite3"),
+        testbed.read_private(STORE)?,
+    )?;
+    let book = Book::open(copy.path())?;
+    let described: Vec<_> = book
+        .parcels()?
+        .into_iter()
+        .filter(|parcel| parcel.number.as_str() == THIRD)
+        .map(|parcel| parcel.description)
+        .collect();
+    ensure!(
+        described == [Some(LABEL.to_owned())] && book.proposals()?.is_empty(),
+        "the tracked proposal did not settle into one described parcel: {described:?}"
+    );
     Ok(())
 }
 

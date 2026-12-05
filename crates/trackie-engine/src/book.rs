@@ -10,7 +10,8 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::{
-    Carrier, Failure, History, Parcel, Sources, TrackingNumber, radar::restore_checkpoint_status,
+    Carrier, Failure, History, Parcel, Proposal, Sources, TrackingNumber,
+    radar::restore_checkpoint_status,
 };
 
 /// From an answered check to the parcel's next.
@@ -29,6 +30,17 @@ enum Checked {
 }
 
 pub struct Book(Connection);
+
+/// Where a mailbox's watch stands.
+#[derive(Default)]
+pub struct Cursor {
+    /// The mailbox's `UIDVALIDITY`; its message numbers mean nothing under another.
+    pub validity: u32,
+    /// The highest message number already sifted.
+    pub seen: u32,
+    /// The certificate a loopback server first presented.
+    pub certificate: Option<Vec<u8>>,
+}
 
 impl Book {
     pub fn open(data: &Path) -> Result<Self> {
@@ -59,11 +71,28 @@ impl Book {
                 history TEXT,
                 fault TEXT,
                 next_check INTEGER,
-                retry INTEGER
+                retry INTEGER,
+                description TEXT
             ) STRICT;
             CREATE TABLE IF NOT EXISTS pause (
                 source TEXT PRIMARY KEY,
                 until INTEGER NOT NULL
+            ) STRICT;
+            -- A settled proposal stays, so that later mail naming its number proposes nothing.
+            CREATE TABLE IF NOT EXISTS proposal (
+                number TEXT PRIMARY KEY,
+                carrier TEXT NOT NULL,
+                description TEXT,
+                sender TEXT NOT NULL,
+                sent INTEGER NOT NULL,
+                settled INTEGER NOT NULL DEFAULT 0
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS mailbox (
+                address TEXT PRIMARY KEY,
+                validity INTEGER NOT NULL DEFAULT 0,
+                seen INTEGER NOT NULL DEFAULT 0,
+                certificate BLOB,
+                fault TEXT
             ) STRICT;",
         )?;
         // Earlier books paused every request in `refusal`; PackageRadar was then the one source.
@@ -85,14 +114,22 @@ impl Book {
         )? {
             schema.execute_batch("ALTER TABLE parcel ADD COLUMN retry INTEGER;")?;
         }
+        // Earlier books knew a parcel by its number alone.
+        if !schema.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('parcel') WHERE name = 'description')",
+            [],
+            |row| row.get(0),
+        )? {
+            schema.execute_batch("ALTER TABLE parcel ADD COLUMN description TEXT;")?;
+        }
         schema.commit()?;
         Ok(Self(connection))
     }
 
     pub fn parcels(&self) -> Result<Vec<Parcel>> {
-        let mut statement = self
-            .0
-            .prepare("SELECT id, number, carrier, history, fault FROM parcel ORDER BY id")?;
+        let mut statement = self.0.prepare(
+            "SELECT id, number, carrier, history, fault, description FROM parcel ORDER BY id",
+        )?;
         let mut rows = statement.query([])?;
         let mut parcels = Vec::new();
         while let Some(row) = rows.next()? {
@@ -109,20 +146,33 @@ impl Book {
                     .transpose()?
                     .map(restore_checkpoint_status),
                 fault: row.get(4)?,
+                description: row.get(5)?,
             });
         }
         Ok(parcels)
     }
 
-    pub fn add(&mut self, number: &TrackingNumber, sources: &Sources<'_>) -> Result<()> {
+    /// Enters the parcel, or names anew one already entered, and checks it if a check is due.
+    pub fn add(
+        &mut self,
+        number: &TrackingNumber,
+        description: Option<&str>,
+        sources: &Sources<'_>,
+    ) -> Result<()> {
         let carrier = number.carrier()?;
         let now = Timestamp::now().as_second();
         let transaction = self.0.transaction()?;
         let (id, history, fault) = transaction.query_row(
-            "INSERT INTO parcel (number, carrier, next_check) VALUES (?1, ?2, ?3)
-             ON CONFLICT(number) DO UPDATE SET number = excluded.number
+            "INSERT INTO parcel (number, carrier, next_check, description) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(number) DO UPDATE
+             SET description = COALESCE(excluded.description, description)
              RETURNING id, history IS NOT NULL, fault",
-            params![number.as_str(), serde_json::to_string(&carrier)?, now],
+            params![
+                number.as_str(),
+                serde_json::to_string(&carrier)?,
+                now,
+                said(description)
+            ],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -157,6 +207,151 @@ impl Book {
     pub fn remove(&mut self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM parcel WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    /// Names the parcel; an empty description leaves it unnamed.
+    pub fn describe(&mut self, id: i64, description: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE parcel SET description = ?2 WHERE id = ?1",
+            params![id, said(Some(description))],
+        )?;
+        Ok(())
+    }
+
+    /// Whether neither a parcel nor any proposal, settled or not, bears the number.
+    pub fn proposable(&self, number: &TrackingNumber) -> Result<bool> {
+        Ok(!self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM parcel WHERE number = ?1)
+                 OR EXISTS (SELECT 1 FROM proposal WHERE number = ?1)",
+            [number.as_str()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Records the proposal unless the book tracks its number or a proposal ever named it.
+    pub fn propose(&mut self, proposal: &Proposal) -> Result<bool> {
+        Ok(self.0.execute(
+            "INSERT INTO proposal (number, carrier, description, sender, sent)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE NOT EXISTS (SELECT 1 FROM parcel WHERE number = ?1)
+             ON CONFLICT(number) DO NOTHING",
+            params![
+                proposal.number.as_str(),
+                serde_json::to_string(&proposal.carrier)?,
+                said(proposal.description.as_deref()),
+                proposal.sender,
+                proposal.sent.as_second()
+            ],
+        )? > 0)
+    }
+
+    /// The proposals awaiting a verdict, oldest mail first.
+    pub fn proposals(&self) -> Result<Vec<Proposal>> {
+        let mut statement = self.0.prepare(
+            "SELECT number, carrier, description, sender, sent FROM proposal
+             WHERE NOT settled ORDER BY sent, number",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut proposals = Vec::new();
+        while let Some(row) = rows.next()? {
+            let number: String = row.get(0)?;
+            let carrier: String = row.get(1)?;
+            proposals.push(Proposal {
+                number: TrackingNumber::parse(&number)?,
+                carrier: serde_json::from_str(&carrier)?,
+                description: row.get(2)?,
+                sender: row.get(3)?,
+                sent: Timestamp::from_second(row.get(4)?)?,
+            });
+        }
+        Ok(proposals)
+    }
+
+    /// Settles the proposal and enters its parcel, due for its first check at once.
+    pub fn accept(&mut self, number: &TrackingNumber, description: &str) -> Result<()> {
+        let transaction = self.0.transaction()?;
+        let carrier: Option<String> = transaction
+            .query_row(
+                "UPDATE proposal SET settled = 1 WHERE number = ?1 AND NOT settled
+                 RETURNING carrier",
+                [number.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(carrier) = carrier {
+            transaction.execute(
+                "INSERT INTO parcel (number, carrier, next_check, description)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(number) DO NOTHING",
+                params![
+                    number.as_str(),
+                    carrier,
+                    Timestamp::now().as_second(),
+                    said(Some(description))
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Settles the proposal without a parcel.
+    pub fn decline(&mut self, number: &TrackingNumber) -> Result<()> {
+        self.0.execute(
+            "UPDATE proposal SET settled = 1 WHERE number = ?1",
+            [number.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn cursor(&self, address: &str) -> Result<Cursor> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT validity, seen, certificate FROM mailbox WHERE address = ?1",
+                [address],
+                |row| {
+                    Ok(Cursor {
+                        validity: row.get(0)?,
+                        seen: row.get(1)?,
+                        certificate: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_cursor(&mut self, address: &str, cursor: &Cursor) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO mailbox (address, validity, seen, certificate) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(address) DO UPDATE SET validity = excluded.validity,
+                 seen = excluded.seen, certificate = excluded.certificate",
+            params![address, cursor.validity, cursor.seen, cursor.certificate],
+        )?;
+        Ok(())
+    }
+
+    /// Records why the mailbox's watch is failing, or that it no longer is.
+    pub fn set_mail_fault(&mut self, address: &str, fault: Option<&str>) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO mailbox (address, fault) VALUES (?1, ?2)
+             ON CONFLICT(address) DO UPDATE SET fault = excluded.fault
+             WHERE fault IS NOT excluded.fault",
+            params![address, fault],
+        )?;
+        Ok(())
+    }
+
+    /// Why a mailbox's watch is failing, if one is.
+    pub fn mail_fault(&self) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT fault FROM mailbox WHERE fault IS NOT NULL LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn next_check(&self) -> Result<Option<Duration>> {
@@ -323,6 +518,11 @@ impl Book {
         transaction.commit()?;
         Ok(Checked::Failed(fault))
     }
+}
+
+/// The description as kept: trimmed, and absent when nothing remains.
+fn said(description: Option<&str>) -> Option<&str> {
+    description.map(str::trim).filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

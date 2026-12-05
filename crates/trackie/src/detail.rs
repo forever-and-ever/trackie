@@ -1,5 +1,5 @@
 use brass_poolrooms::chrome;
-use egui::{Id, Modal, ScrollArea, Ui};
+use egui::{Id, Modal, ScrollArea, TextEdit, Ui};
 use trackie_engine::{Parcel, When};
 
 use crate::{bookkeeper::Tracked, canvas};
@@ -23,12 +23,21 @@ pub enum Decision {
     Close,
     Check(i64),
     Remove(i64),
+    Describe(i64, String),
+}
+
+/// The description being written for one parcel, kept while its details stay open.
+#[derive(Default)]
+pub struct Draft {
+    parcel: i64,
+    text: String,
 }
 
 pub fn draw(
     ui: &Ui,
     tracks: &[Tracked],
     selection: &mut Selection,
+    draft: &mut Draft,
     removing: bool,
     checking: Option<i64>,
     fault: Option<&str>,
@@ -38,7 +47,7 @@ pub fn draw(
         match selection {
             Selection::Parcel(id) => {
                 if let Some(track) = tracks.iter().find(|track| track.parcel.id == *id) {
-                    show_parcel(ui, &track.parcel, removing, checking, fault)
+                    show_parcel(ui, &track.parcel, draft, removing, checking, fault)
                 } else {
                     Decision::Close
                 }
@@ -53,11 +62,14 @@ pub fn draw(
                             .filter(|track| ids.contains(&track.parcel.id))
                             .find_map(|track| {
                                 let parcel = &track.parcel;
-                                ui.button(format!(
-                                    "{} · {}",
-                                    canvas::designation(&parcel.carrier.name),
-                                    parcel.number
-                                ))
+                                ui.button(match &parcel.description {
+                                    Some(description) => description.clone(),
+                                    None => format!(
+                                        "{} · {}",
+                                        canvas::designation(&parcel.carrier.name),
+                                        parcel.number
+                                    ),
+                                })
                                 .clicked()
                                 .then_some(parcel.id)
                             })
@@ -82,6 +94,7 @@ pub fn draw(
 fn show_parcel(
     ui: &mut Ui,
     parcel: &Parcel,
+    draft: &mut Draft,
     removing: bool,
     checking: Option<i64>,
     fault: Option<&str>,
@@ -94,6 +107,20 @@ fn show_parcel(
     #[cfg(not(feature = "egui-test"))]
     let _ = title;
     ui.monospace(parcel.number.as_str());
+    let kept = parcel.description.as_deref().unwrap_or_default();
+    if draft.parcel != parcel.id {
+        *draft = Draft {
+            parcel: parcel.id,
+            text: kept.to_owned(),
+        };
+    }
+    let described = ui.add(
+        TextEdit::singleline(&mut draft.text)
+            .hint_text("Describe this parcel")
+            .desired_width(ui.available_width()),
+    );
+    let describe = (described.lost_focus() && draft.text.trim() != kept)
+        .then(|| Decision::Describe(parcel.id, draft.text.clone()));
 
     if let Some(history) = &parcel.history {
         ui.strong(&history.status);
@@ -164,7 +191,7 @@ fn show_parcel(
         } else if check.is_some_and(|check| check.clicked()) {
             Decision::Check(parcel.id)
         } else {
-            Decision::Stay
+            describe.unwrap_or(Decision::Stay)
         }
     })
     .inner

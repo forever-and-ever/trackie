@@ -15,6 +15,9 @@ pub const ADD_NUMBER: &str = "trackie.add.number";
 pub const ADD_FAULT: &str = "trackie.add.fault";
 #[cfg(feature = "observe")]
 pub const GUIDE: &str = "trackie.guide";
+/// The map tool that opens the review of proposed parcels.
+#[cfg(feature = "observe")]
+pub const PROPOSALS: &str = "trackie.proposals";
 
 pub fn plot(id: i64) -> String {
     format!("trackie.plot/{id}")
@@ -38,6 +41,12 @@ pub fn expected(id: i64) -> String {
 #[cfg(feature = "observe")]
 pub fn tracking_label(id: i64) -> String {
     format!("trackie.tracking-label/{id}")
+}
+
+/// The control that tracks the parcel proposed under the number.
+#[cfg(feature = "observe")]
+pub fn proposal(number: &str) -> String {
+    format!("trackie.proposal/{number}")
 }
 
 #[cfg(feature = "observe")]

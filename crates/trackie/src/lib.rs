@@ -5,6 +5,7 @@ mod detail;
 mod entry;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod presence;
+mod proposals;
 mod symbol;
 mod trace;
 
@@ -30,11 +31,12 @@ use trackie_contract::{PRODUCT_IDENTIFIER, PRODUCT_NAME};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use crate::presence::Presence;
 use crate::{
-    bookkeeper::{Bookkeeper, Projection},
+    bookkeeper::{Amendment, Bookkeeper, Projection},
     canvas::Canvas,
     commands::Edict,
-    detail::Selection,
+    detail::{Draft, Selection},
     entry::Entry,
+    proposals::{Review, Verdict},
 };
 
 const PRODUCT: ProductIdentity = ProductIdentity::declare(PRODUCT_IDENTIFIER, PRODUCT_NAME);
@@ -71,7 +73,9 @@ struct Tracker {
     projection: Option<Projection>,
     worker_fault: Option<String>,
     selected: Option<Selection>,
+    draft: Draft,
     entry: Option<Entry>,
+    review: Option<Review>,
     guide: CommandGuide,
     removing: Option<i64>,
     checking: Option<(i64, Receiver<Result<()>>)>,
@@ -87,7 +91,12 @@ struct Tracker {
 
 impl Tracker {
     fn raise(ctx: &Context, ingress: &Ingress) -> Result<Self> {
-        let ApplicationPaths { data, cache, .. } = ApplicationPaths::claim_from(PRODUCT, ingress)?;
+        let ApplicationPaths {
+            data,
+            cache,
+            config,
+            ..
+        } = ApplicationPaths::claim_from(PRODUCT, ingress)?;
         let capabilities = Capabilities::of(ctx);
         let wake = NativeWake::from_context(ctx);
         let origin = Origin::protomaps(cache.join("tiles"), 192 * 1024 * 1024, 10)?;
@@ -100,7 +109,7 @@ impl Tracker {
         } else {
             Supply::origin(origin)
         };
-        let book = Bookkeeper::raise(data, cache, wake.clone())?;
+        let book = Bookkeeper::raise(data, cache, &config, wake.clone())?;
         let canvas = Canvas::new(Basemap::raise(ctx, supply, Intaglio, canvas::ENVELOPE)?);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let presence = match Presence::raise(PRODUCT, wake) {
@@ -116,7 +125,9 @@ impl Tracker {
             projection: None,
             worker_fault: None,
             selected: None,
+            draft: Draft::default(),
             entry: None,
+            review: None,
             guide: CommandGuide::default().with_surfaces(if capabilities.keyboard {
                 GuideSurfaces::KeyboardOnly
             } else {
@@ -205,7 +216,10 @@ impl NativeApp for Tracker {
         }
         self.publish();
         let guide_invoked = self.guide.take_shortcuts(ui.ctx());
-        let idle = !self.guide.is_open() && self.selected.is_none() && self.entry.is_none();
+        let idle = !self.guide.is_open()
+            && self.selected.is_none()
+            && self.entry.is_none()
+            && self.review.is_none();
         let mut edict = None;
         if !guide_invoked
             && idle
@@ -219,13 +233,24 @@ impl NativeApp for Tracker {
             .projection
             .as_ref()
             .map_or(&[][..], |set| set.tracks.as_slice());
+        let proposed = self
+            .projection
+            .as_ref()
+            .map_or(0, |set| set.proposals.len());
         let notice = self.worker_fault.as_deref().or_else(|| {
-            self.projection
-                .as_ref()
-                .and_then(|set| set.geocoding_fault.as_deref())
+            let set = self.projection.as_ref()?;
+            set.geocoding_fault.as_deref().or(set.mail_fault.as_deref())
         });
-        let canvas::Presentation { selected, plots } =
-            self.canvas.draw(ui, tracks, &mut self.wait, notice);
+        let canvas::Presentation {
+            selected,
+            plots,
+            review,
+        } = self
+            .canvas
+            .draw(ui, tracks, proposed, &mut self.wait, notice);
+        if review && idle {
+            self.review = Some(Review::default());
+        }
         #[cfg(feature = "egui-test")]
         {
             self.plots = plots;
@@ -271,6 +296,7 @@ impl NativeApp for Tracker {
                 ui,
                 tracks,
                 selection,
+                &mut self.draft,
                 self.removing.is_some(),
                 self.checking.as_ref().map(|(id, _)| *id),
                 self.parcel_fault.as_deref(),
@@ -279,6 +305,27 @@ impl NativeApp for Tracker {
                 detail::Decision::Close => self.selected = None,
                 detail::Decision::Check(id) => self.check(id),
                 detail::Decision::Remove(id) => self.removal(id),
+                detail::Decision::Describe(id, description) => {
+                    self.parcel_fault = self
+                        .book
+                        .amend(Amendment::Describe(id, description))
+                        .err()
+                        .map(|fault| format!("{fault:#}"));
+                }
+            }
+        }
+        if let Some(review) = &mut self.review
+            && !self.guide.is_open()
+        {
+            let proposals = self
+                .projection
+                .as_ref()
+                .map_or(&[][..], |set| set.proposals.as_slice());
+            match review.draw(ui, proposals) {
+                Verdict::Stay => {}
+                Verdict::Close => self.review = None,
+                // A full book asks the reader to choose again; the proposal stays in view.
+                Verdict::Settle(amendment) => drop(self.book.amend(amendment)),
             }
         }
         if let Some(entry) = &mut self.entry
@@ -296,6 +343,11 @@ impl NativeApp for Tracker {
             (
                 &[map, commands::parcel_guide(ui.ctx())][..],
                 CommandStatus::Disabled("Close the parcel details first."),
+            )
+        } else if self.review.is_some() {
+            (
+                &[map, commands::REVIEW_GUIDE][..],
+                CommandStatus::Disabled("Close the proposed parcels first."),
             )
         } else {
             (&[map][..], CommandStatus::Enabled)
@@ -324,7 +376,19 @@ impl NativeApp for Tracker {
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn take_reveal_request(&mut self) -> bool {
-        self.presence.as_ref().is_some_and(Presence::reveal)
+        let revealed = self.presence.as_ref().is_some_and(Presence::reveal);
+        // A window revealed while proposals wait opens on them.
+        if revealed
+            && self.selected.is_none()
+            && self.entry.is_none()
+            && self
+                .projection
+                .as_ref()
+                .is_some_and(|set| !set.proposals.is_empty())
+        {
+            self.review = Some(Review::default());
+        }
+        revealed
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

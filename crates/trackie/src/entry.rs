@@ -11,6 +11,7 @@ use crate::{
 
 pub struct Entry {
     number: String,
+    description: String,
     state: State,
 }
 
@@ -23,6 +24,7 @@ impl Entry {
     pub fn open() -> Self {
         Self {
             number: String::new(),
+            description: String::new(),
             state: State::Editing {
                 fault: None,
                 focus: true,
@@ -67,9 +69,14 @@ impl Entry {
             ui.label(chrome::title(canon().spec(Edict::AddParcel).label()));
             ui.add_space(4.0);
             match &mut self.state {
-                State::Editing { fault, focus } => {
-                    edit(ui, &mut self.number, fault.as_ref(), focus, uncovered)
-                }
+                State::Editing { fault, focus } => edit(
+                    ui,
+                    &mut self.number,
+                    &mut self.description,
+                    fault.as_ref(),
+                    focus,
+                    uncovered,
+                ),
                 State::Checking(_) => {
                     ui.label(chrome::muted("Tracking number"));
                     ui.monospace(&self.number);
@@ -89,7 +96,7 @@ impl Entry {
             return true;
         }
         if modal.inner == Action::Submit {
-            match book.add(self.number.clone()) {
+            match book.add(self.number.clone(), self.description.clone()) {
                 Ok(reply) => self.state = State::Checking(reply),
                 Err(fault) => self.reject(fault),
             }
@@ -109,6 +116,7 @@ enum Action {
 fn edit(
     ui: &mut Ui,
     number: &mut String,
+    description: &mut String,
     fault: Option<&Error>,
     focus: &mut bool,
     uncovered: bool,
@@ -126,6 +134,10 @@ fn edit(
     if ui.is_visible() {
         eternalist_apps::witness::response(ui, trackie_contract::ADD_NUMBER, &field);
     }
+    let label = ui.label(chrome::muted("Description, if you like"));
+    let described = ui
+        .add(TextEdit::singleline(description).desired_width(ui.available_width()))
+        .labelled_by(label.id);
     if let Some(fault) = fault {
         let message = ui.label(
             chrome::TypeRole::Body
@@ -139,7 +151,8 @@ fn edit(
         #[cfg(not(feature = "egui-test"))]
         let _ = message;
     }
-    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    let entered = (field.lost_focus() || described.lost_focus())
+        && ui.input(|input| input.key_pressed(Key::Enter));
     let ready = !number.trim().is_empty();
     ui.add_space(4.0);
     ui.horizontal(|ui| {

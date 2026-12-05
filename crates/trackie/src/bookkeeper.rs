@@ -12,7 +12,7 @@ use eternalist_apps::{
 use notify::{
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _, recommended_watcher,
 };
-use trackie_engine::{Book, Gazetteer, Parcel, TrackingNumber, with_sources};
+use trackie_engine::{Book, Gazetteer, Parcel, Proposal, TrackingNumber, with_sources};
 
 use crate::trace::Trace;
 
@@ -27,6 +27,18 @@ pub struct Projection {
     pub due: u32,
     pub geocoding_fault: Option<String>,
     pub removal_fault: Option<(i64, String)>,
+    /// Parcels the mail suggests, awaiting a verdict.
+    pub proposals: Vec<Proposal>,
+    /// Why the mailbox is not being watched, if it should be.
+    pub mail_fault: Option<String>,
+}
+
+/// A change to the book that needs no source and so no waiting.
+pub enum Amendment {
+    Describe(i64, String),
+    /// Track the proposed parcel under the given description.
+    Accept(TrackingNumber, String),
+    Decline(TrackingNumber),
 }
 
 pub struct Bookkeeper {
@@ -34,10 +46,13 @@ pub struct Bookkeeper {
     due: Sender<()>,
     hasten: Sender<()>,
     remove: Sender<i64>,
+    amend: Sender<Amendment>,
     errand: Sender<Errand>,
     deadline: Deadline,
     actor: Option<JoinHandle<()>>,
     stop: Sender<()>,
+    #[cfg(all(unix, not(target_os = "android")))]
+    _mail: Option<trackie_engine::mail::Watch>,
 }
 
 /// Work the user waits on, answered once the book it changed is published.
@@ -47,18 +62,39 @@ struct Errand {
 }
 
 enum Task {
-    Add(String),
+    /// A number and what the reader calls its parcel.
+    Add(String, String),
     Check(i64),
 }
 
 type Deadline = Arc<Mutex<Option<Instant>>>;
 
 impl Bookkeeper {
-    pub fn raise(data: PathBuf, cache: PathBuf, wake: NativeWake) -> Result<Self> {
+    /// Keeps the book in `data`, and watches the mailbox that `mail.toml` in `config` names.
+    pub fn raise(data: PathBuf, cache: PathBuf, config: &Path, wake: NativeWake) -> Result<Self> {
+        #[cfg(all(unix, not(target_os = "android")))]
+        let (mail, mail_fault) = {
+            use trackie_engine::mail::{Mailbox, Watch};
+            let watch = Mailbox::read(&config.join("mail.toml")).and_then(|mailbox| {
+                mailbox
+                    .map(|mailbox| Watch::raise(mailbox, data.clone()))
+                    .transpose()
+            });
+            match watch {
+                Ok(watch) => (watch, None),
+                Err(fault) => (None, Some(format!("Mail: {fault:#}"))),
+            }
+        };
+        #[cfg(not(all(unix, not(target_os = "android"))))]
+        let mail_fault = {
+            let _ = config;
+            None
+        };
         let (publish, published) = superseding_channel();
         let (due, timed) = bounded(1);
         let (hasten, hastened) = bounded(1);
         let (remove, removals) = bounded(1);
+        let (amend, amendments) = bounded(8);
         let (errand, errands) = bounded::<Errand>(1);
         let (stop, stopped) = bounded(1);
         let deadline = Deadline::default();
@@ -67,7 +103,7 @@ impl Bookkeeper {
             .name("trackie-bookkeeper".into())
             .spawn(move || {
                 let outcome =
-                    Registry::watch(&data, cache).and_then(|(mut registry, changed, _watch)| {
+                    Registry::watch(&data, cache, mail_fault).and_then(|(mut registry, changed, _watch)| {
                         with_sources(|sources| {
                         let mut completed: Option<(Sender<Result<()>>, Result<()>)> = None;
                         loop {
@@ -82,8 +118,8 @@ impl Bookkeeper {
                                 recv(errands) -> message => {
                                     let Ok(Errand { task, reply }) = message else { break };
                                     let outcome = match task {
-                                        Task::Add(number) => TrackingNumber::parse(&number)
-                                            .and_then(|number| registry.book.add(&number, sources)),
+                                        Task::Add(number, description) => TrackingNumber::parse(&number)
+                                            .and_then(|number| registry.book.add(&number, Some(&description), sources)),
                                         Task::Check(id) => registry.book.check_now(id, sources),
                                     };
                                     completed = Some((reply, outcome));
@@ -96,6 +132,14 @@ impl Bookkeeper {
                                 recv(removals) -> message => {
                                     let Ok(id) = message else { break };
                                     registry.remove(id);
+                                },
+                                recv(amendments) -> message => {
+                                    let Ok(amendment) = message else { break };
+                                    match amendment {
+                                        Amendment::Describe(id, description) => registry.book.describe(id, &description),
+                                        Amendment::Accept(number, description) => registry.book.accept(&number, &description),
+                                        Amendment::Decline(number) => registry.book.decline(&number),
+                                    }?;
                                 },
                                 recv(changed) -> message => {
                                     let Ok(notice) = message else { break };
@@ -122,10 +166,13 @@ impl Bookkeeper {
             due,
             hasten,
             remove,
+            amend,
             errand,
             deadline,
             actor: Some(actor),
             stop,
+            #[cfg(all(unix, not(target_os = "android")))]
+            _mail: mail,
         })
     }
 
@@ -133,8 +180,14 @@ impl Bookkeeper {
         self.published.try_recv().ok()
     }
 
-    pub fn add(&self, number: String) -> Result<Receiver<Result<()>>> {
-        self.run(Task::Add(number))
+    pub fn add(&self, number: String, description: String) -> Result<Receiver<Result<()>>> {
+        self.run(Task::Add(number, description))
+    }
+
+    pub fn amend(&self, amendment: Amendment) -> Result<()> {
+        self.amend
+            .try_send(amendment)
+            .map_err(|_| anyhow::anyhow!("The parcel book is busy; try again."))
     }
 
     /// Checks the parcel at once instead of when it is next due.
@@ -195,12 +248,15 @@ struct Registry {
     book: Book,
     places: Places,
     removal_fault: Option<(i64, String)>,
+    /// Why no mailbox could be watched at all.
+    mail_fault: Option<String>,
 }
 
 impl Registry {
     fn watch(
         data: &Path,
         cache: PathBuf,
+        mail_fault: Option<String>,
     ) -> Result<(Self, Receiver<notify::Result<()>>, RecommendedWatcher)> {
         let book = Book::open(data)?;
         let (notices, changed) = bounded(1);
@@ -228,6 +284,7 @@ impl Registry {
                 book,
                 places: Places::Unneeded(cache),
                 removal_fault: None,
+                mail_fault,
             },
             changed,
             watcher,
@@ -292,6 +349,11 @@ impl Registry {
             due: self.book.due()?,
             geocoding_fault,
             removal_fault: self.removal_fault.clone(),
+            proposals: self.book.proposals()?,
+            mail_fault: match &self.mail_fault {
+                Some(fault) => Some(fault.clone()),
+                None => self.book.mail_fault()?,
+            },
         }));
         let _ = wake.request_repaint();
         Ok(())

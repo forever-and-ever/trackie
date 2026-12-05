@@ -8,8 +8,10 @@ use std::env::args;
 use trackie_engine::{register, with_sources};
 
 fn main() -> Result<()> {
+    const USAGE: &str = "usage: trackie-add <number> [description]";
     let mut args = args().skip(1);
-    let raw = args.next().context("usage: trackie-add <number>")?;
-    ensure!(args.next().is_none(), "usage: trackie-add <number>");
-    with_sources(|sources| register(&raw, sources))
+    let raw = args.next().context(USAGE)?;
+    let description = args.next();
+    ensure!(args.next().is_none(), USAGE);
+    with_sources(|sources| register(&raw, description.as_deref(), sources))
 }

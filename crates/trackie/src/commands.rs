@@ -152,6 +152,19 @@ pub fn parcel_guide(ctx: &egui::Context) -> GuideGroup {
     )
 }
 pub const ENTRY_GUIDE: GuideGroup = GuideGroup::new("ADD PARCEL", ENTRY);
+const REVIEW: &[GuideGesture] = &[
+    GuideGesture::new(
+        "Track a proposed parcel",
+        "Choose Track to follow the parcel under the description shown, which you can rewrite first.",
+        &[],
+    ),
+    GuideGesture::new(
+        "Dismiss a proposal",
+        "Choose Dismiss if the number is no parcel of yours. Trackie will not propose it again.",
+        &[],
+    ),
+];
+pub const REVIEW_GUIDE: GuideGroup = GuideGroup::new("PROPOSED PARCELS", REVIEW);
 
 pub fn canon() -> &'static CommandCanon<Edict, Context> {
     static CANON: OnceLock<CommandCanon<Edict, Context>> = OnceLock::new();

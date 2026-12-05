@@ -36,6 +36,8 @@ pub struct Canvas {
 pub struct Presentation {
     pub selected: Option<Selection>,
     pub plots: usize,
+    /// The reader asked to review the proposed parcels.
+    pub review: bool,
 }
 
 /// Parcels whose latest stops fall within this many points share one symbol.
@@ -46,6 +48,12 @@ const FINGERTIP: egui::Vec2 = vec2(44.0, 44.0);
 struct Plot {
     symbol: Symbol,
     tracks: Vec<usize>,
+}
+
+/// What the reader chose from the map's tools.
+enum Tool {
+    Open(Selection),
+    Review,
 }
 
 impl Canvas {
@@ -76,6 +84,7 @@ impl Canvas {
         &mut self,
         ui: &mut Ui,
         tracks: &[Tracked],
+        proposed: usize,
         wait: &mut LivingWait,
         notice: Option<&str>,
     ) -> Presentation {
@@ -196,8 +205,10 @@ impl Canvas {
             ArchiveState::Failed(fault) => Some(fault.clone()),
             ArchiveState::Absent | ArchiveState::Open => self.map.fault().map(str::to_owned),
         };
-        if let Some(selected) = self.tools(ui, rect, tracks, notice.or(map_fault.as_deref())) {
-            presentation.selected = Some(selected);
+        match self.tools(ui, rect, tracks, proposed, notice.or(map_fault.as_deref())) {
+            Some(Tool::Open(selected)) => presentation.selected = Some(selected),
+            Some(Tool::Review) => presentation.review = true,
+            None => {}
         }
         presentation
     }
@@ -207,18 +218,19 @@ impl Canvas {
         ui: &Ui,
         rect: Rect,
         tracks: &[Tracked],
+        proposed: usize,
         notice: Option<&str>,
-    ) -> Option<Selection> {
+    ) -> Option<Tool> {
         let unknown: Vec<_> = tracks
             .iter()
             .filter(|track| track.trace.stops().is_empty())
             .map(|track| track.parcel.id)
             .collect();
         let can_refit = !self.follow && tracks.len() > unknown.len();
-        if unknown.is_empty() && !can_refit && notice.is_none() {
+        if unknown.is_empty() && !can_refit && notice.is_none() && proposed == 0 {
             return None;
         }
-        let mut selection = None;
+        let mut chosen = None;
         Area::new(Id::new("trackie-map-tools"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-10.0, 10.0))
@@ -235,11 +247,26 @@ impl Canvas {
                         ui.ctx().request_repaint();
                     }
                     if !unknown.is_empty() && ui.button("Parcels without a location").clicked() {
-                        selection = Some(Selection::from_ids(&unknown));
+                        chosen = Some(Tool::Open(Selection::from_ids(&unknown)));
+                    }
+                    if proposed > 0 {
+                        let review = ui.button(match proposed {
+                            1 => "1 proposed parcel".to_owned(),
+                            _ => format!("{proposed} proposed parcels"),
+                        });
+                        #[cfg(feature = "egui-test")]
+                        eternalist_apps::witness::anchor(
+                            ui,
+                            trackie_contract::PROPOSALS,
+                            review.rect,
+                        );
+                        if review.clicked() {
+                            chosen = Some(Tool::Review);
+                        }
                     }
                 });
             });
-        selection
+        chosen
     }
 }
 
@@ -336,6 +363,7 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked], amplified: bool) -> Pr
     Presentation {
         selected,
         plots: grouped.len(),
+        review: false,
     }
 }
 

@@ -1,7 +1,8 @@
 # Trackie
 
 Open `trackie` and press **A** to add a parcel or **?** for shortcuts.
-`trackie-add <number>` adds a parcel from the command line. Trackie identifies
+`trackie-add <number> [description]` adds a parcel from the command line. A parcel's
+description is yours to give when adding it and to rewrite in its details. Trackie identifies
 the carrier locally, asks a source for the parcel's scans, and saves the parcel
 and its scan history. For UPS and USPS the source is the carrier's own tracking
 page, read through a private headless Chromium or Chrome found on `PATH`. For
@@ -27,6 +28,38 @@ The parcel book and low-zoom Protomaps archive live in
 `$XDG_CACHE_HOME/trackie/tiles`, bounded to 192 MiB. The browser's profile
 exists in `$XDG_CACHE_HOME/trackie/periscope` only during a lookup. Uninstalling the binaries
 leaves the book intact. Both binaries are delivered together.
+
+## Mail
+
+Trackie can watch a mailbox for letters that name tracking numbers and propose their
+parcels. Put the mailbox's IMAP login in `$XDG_CONFIG_HOME/trackie/mail.toml`, readable
+by you alone:
+
+```toml
+host = "127.0.0.1"
+port = 1143
+user = "you@example.org"
+password = "…"
+```
+
+The connection turns to TLS by STARTTLS, or from its start with `security = "tls"`. A
+loopback server, such as Proton Mail Bridge, is trusted by the certificate it first
+presents. Trackie opens the inbox read-only and marks nothing read; its first watch
+looks back 14 days.
+
+A number counts where a carrier's own link names it, or where it has a carrier's
+format and checksum and stands beside a word of shipping; one made of digits alone
+counts only if the letter also names its carrier. Each becomes a proposal under
+**proposed parcels** at the map's upper right: **Track** enters the parcel under the
+description shown, **Dismiss** drops it, and neither number is proposed again. No
+carrier is asked about a proposal before you track it.
+
+A proposal is described by its sender's name. Given `model = "/path/to/model.gguf"`,
+with `llama-server` and `bwrap` on `PATH`, a local language model reads each such
+letter and names the contents and the merchant instead. The model runs on the
+processor, without network or files beyond itself, and only while it reads.
+`cargo run --release -p trackie-engine --example mail-tryout -- 30 MODEL.gguf` prints
+what a model makes of the last 30 days and leaves the book alone.
 
 ## Android
 

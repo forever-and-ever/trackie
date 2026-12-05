@@ -25,6 +25,7 @@ egui.workspace = true
 eternalist-apps.workspace = true
 eternalist-cartography.workspace = true
 geographiclib-rs.workspace = true
+jiff.workspace = true
 notify.workspace = true
 trackie-contract.workspace = true
 

@@ -1,5 +1,7 @@
 mod book;
 mod gazetteer;
+#[cfg(all(unix, not(target_os = "android")))]
+pub mod mail;
 #[cfg(unix)]
 mod periscope;
 mod posture;
@@ -9,12 +11,13 @@ use std::fmt::{Display, Formatter};
 
 use anyhow::{Context as _, Result, ensure};
 use directories::ProjectDirs;
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use trackie_contract::PRODUCT_IDENTIFIER;
 
-pub use book::Book;
+pub use book::{Book, Cursor};
 pub use gazetteer::{Gazetteer, Place};
 pub use posture::Posture;
 
@@ -163,8 +166,21 @@ pub struct Parcel {
     pub id: i64,
     pub number: TrackingNumber,
     pub carrier: Carrier,
+    /// What the reader calls the parcel.
+    pub description: Option<String>,
     pub history: Option<History>,
     pub fault: Option<String>,
+}
+
+/// A parcel the mail suggests, awaiting the reader's verdict.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub number: TrackingNumber,
+    pub carrier: Carrier,
+    pub description: Option<String>,
+    /// Who sent the mail that named the number.
+    pub sender: String,
+    pub sent: Timestamp,
 }
 
 #[derive(Debug, Error)]
@@ -210,7 +226,7 @@ pub fn with_sources<R>(ask: impl FnOnce(&Sources<'_>) -> R) -> R {
     ]))
 }
 
-pub fn register(raw: &str, sources: &Sources<'_>) -> Result<()> {
+pub fn register(raw: &str, description: Option<&str>, sources: &Sources<'_>) -> Result<()> {
     let number = TrackingNumber::parse(raw)?;
-    Book::open(paths()?.data_dir())?.add(&number, sources)
+    Book::open(paths()?.data_dir())?.add(&number, description, sources)
 }
