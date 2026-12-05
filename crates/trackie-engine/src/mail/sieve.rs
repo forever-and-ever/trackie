@@ -143,7 +143,7 @@ pub fn sift(raw: &[u8]) -> Option<Letter> {
         .and_then(|sender| {
             sender
                 .name()
-                .map(str::trim)
+                .map(|name| unaliased(name.trim()))
                 .filter(|name| !name.is_empty())
                 .or(sender.address())
                 .map(str::to_owned)
@@ -244,6 +244,19 @@ fn candidates(text: &str) -> Vec<(usize, Vec<String>)> {
 )]
 static ANCHOR: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("a[href]").expect("static CSS selector"));
+
+/// A forwarding alias writes its sender as `Name - user at host`; the name alone.
+fn unaliased(name: &str) -> &str {
+    name.rsplit_once(" - ")
+        .filter(|(_, relayed)| {
+            let mut words = relayed.split(' ');
+            matches!(
+                [words.next(), words.next(), words.next(), words.next()],
+                [Some(_), Some("at"), Some(host), None] if host.contains('.')
+            )
+        })
+        .map_or(name, |(name, _)| name)
+}
 
 #[cfg(test)]
 mod tests {

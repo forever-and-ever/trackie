@@ -22,10 +22,14 @@ use crate::TrackingNumber;
 const RAISING: Duration = Duration::from_secs(180);
 /// How long it may take over one letter.
 const READING: Duration = Duration::from_secs(300);
-const CHARGE: &str = "You label parcels. You are given a shipping e-mail. Name the merchant \
-    that sold the goods, and say what the parcel contains in at most six words, as a shopper \
-    would label the box: the product, not the order, the carrier or the delivery. Leave \
-    contents empty if the e-mail does not say what was bought.";
+const CHARGE: &str = "You label parcels for the person receiving them. You are given a \
+    shipping e-mail. Name the merchant that sold the goods by its trading name alone, never \
+    an e-mail address. Say what the parcel contains in at most 50 characters, as a shopper \
+    would label the box: the product, not the order, the carrier or the delivery. Shorten a \
+    long product name to the words that identify it; of several products, name the main one \
+    and count the rest. If the e-mail names no product, work out the kind of goods from the \
+    merchant and from whatever the e-mail does say. Leave contents empty only when nothing \
+    supports even that.";
 
 pub struct Describer {
     server: Child,
@@ -84,7 +88,8 @@ impl Describer {
             ])
             .args(["--ctx-size", "8192", "--parallel", "1", "--no-webui"])
             // A label wants no deliberation, which on a processor costs many times the answer.
-            .args(["--reasoning", "off"])
+            // Some models deliberate even when told not to, so the budget ends it at once.
+            .args(["--reasoning", "off", "--reasoning-budget", "0"])
             .args(["--threads", &threads.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -119,10 +124,13 @@ impl Describer {
         #[derive(Deserialize)]
         struct Choice {
             message: Message,
+            finish_reason: String,
         }
         #[derive(Deserialize)]
         struct Message {
             content: String,
+            #[serde(default)]
+            reasoning_content: String,
         }
         #[derive(Deserialize)]
         struct Label {
@@ -149,7 +157,7 @@ impl Describer {
                         "type": "object",
                         "properties": {
                             "merchant": { "type": "string", "maxLength": 40 },
-                            "contents": { "type": "string", "maxLength": 60 },
+                            "contents": { "type": "string", "maxLength": 80 },
                         },
                         "required": ["merchant", "contents"],
                         "additionalProperties": false,
@@ -164,10 +172,26 @@ impl Describer {
             READING,
         )?;
         let Answer {
-            choices: [Choice { message }],
+            choices:
+                [
+                    Choice {
+                        message:
+                            Message {
+                                content,
+                                reasoning_content,
+                            },
+                        finish_reason,
+                    },
+                ],
         } = serde_json::from_slice(&answer).context("unrecognized model answer")?;
-        let Label { merchant, contents } =
-            serde_json::from_str(&message.content).context("unrecognized model label")?;
+        let Label { merchant, contents } = serde_json::from_str(&content).with_context(|| {
+            format!(
+                "the model gave no label in {} characters, stopping for {finish_reason:?} after \
+                 {} of deliberation",
+                content.chars().count(),
+                reasoning_content.chars().count()
+            )
+        })?;
         let parts: Vec<_> = [contents.trim(), merchant.trim()]
             .into_iter()
             .filter(|part| !part.is_empty())
