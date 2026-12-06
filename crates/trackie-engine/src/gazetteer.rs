@@ -122,6 +122,20 @@ impl Gazetteer {
     }
 
     pub fn locate(&self, place: &str) -> Option<Place> {
+        self.qualified(place).or_else(|| {
+            // USPS names a facility by its city, the region's code and then its kind, with
+            // no comma: "KEARNY NJ DISTRIBUTION CENTER".
+            let words: Vec<_> = place.split_whitespace().collect();
+            (1..words.len())
+                .filter(|&at| {
+                    words[at].len() == 2 && words[at].bytes().all(|byte| byte.is_ascii_uppercase())
+                })
+                .find_map(|at| self.qualified(&format!("{}, {}", words[..at].join(" "), words[at])))
+        })
+    }
+
+    /// A place written as its name and then, after commas, the regions that hold it.
+    fn qualified(&self, place: &str) -> Option<Place> {
         let mut parts = place.split(',');
         let name = key(parts.next()?);
         let qualifiers: Vec<_> = parts
@@ -256,6 +270,11 @@ mod tests {
             gazetteer.locate("LONGVIEW, TX 75601"),
             gazetteer.locate("Longview, TX")
         );
+        assert_eq!(
+            gazetteer.locate("LONGVIEW TX DISTRIBUTION CENTER"),
+            gazetteer.locate("Longview, TX")
+        );
+        assert_eq!(gazetteer.locate("LONGVIEW DISTRIBUTION CENTER"), None);
         assert_eq!(
             gazetteer.locate("Longview, WA"),
             Some(Place {
