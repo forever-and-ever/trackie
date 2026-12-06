@@ -15,6 +15,12 @@ pub const ADD_NUMBER: &str = "trackie.add.number";
 pub const ADD_FAULT: &str = "trackie.add.fault";
 #[cfg(feature = "observe")]
 pub const GUIDE: &str = "trackie.guide";
+/// The map tool that takes the delivered parcels off the map.
+#[cfg(feature = "observe")]
+pub const ARCHIVE: &str = "trackie.archive";
+/// The map tool that lists the archived parcels.
+#[cfg(feature = "observe")]
+pub const ARCHIVED: &str = "trackie.archived";
 /// The map tool that opens the review of proposed parcels.
 #[cfg(feature = "observe")]
 pub const PROPOSALS: &str = "trackie.proposals";

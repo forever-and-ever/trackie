@@ -168,7 +168,7 @@ impl Tracker {
                     {
                         self.removing = None;
                         self.parcel_fault = Some(fault.clone());
-                    } else if !projection.tracks.iter().any(|track| track.parcel.id == id) {
+                    } else if !projection.parcels().any(|parcel| parcel.id == id) {
                         self.removing = None;
                         self.selected = None;
                     }
@@ -245,15 +245,24 @@ impl NativeApp for Tracker {
             let set = self.projection.as_ref()?;
             set.geocoding_fault.as_deref().or(set.mail_fault.as_deref())
         });
+        let archive = self
+            .projection
+            .as_ref()
+            .map_or(&[][..], |set| set.archive.as_slice());
         let canvas::Presentation {
             selected,
             plots,
             review,
+            archive: archiving,
         } = self
             .canvas
-            .draw(ui, tracks, proposed, &mut self.wait, notice);
+            .draw(ui, tracks, archive, proposed, &mut self.wait, notice);
         if review && idle {
             self.review = Some(Review::default());
+        }
+        if archiving && idle {
+            // A full channel drops the request; the tool is still there to choose again.
+            drop(self.book.amend(Amendment::ArchiveDelivered));
         }
         #[cfg(feature = "egui-test")]
         {
@@ -296,9 +305,14 @@ impl NativeApp for Tracker {
             self.parcel_fault = None;
         }
         if let Some(selection) = &mut self.selected {
+            let parcels: Vec<_> = self
+                .projection
+                .iter()
+                .flat_map(Projection::parcels)
+                .collect();
             match detail::draw(
                 ui,
-                tracks,
+                &parcels,
                 selection,
                 &mut self.draft,
                 self.removing.is_some(),

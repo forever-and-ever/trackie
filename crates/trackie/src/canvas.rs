@@ -9,6 +9,8 @@ use eternalist_cartography::{
     ArchiveState, Basemap, Camera, Envelope, Frame, Intaglio, ScaleBar, ScaleStyle, Zoom,
 };
 
+use trackie_engine::Parcel;
+
 use crate::{
     bookkeeper::Tracked,
     detail::Selection,
@@ -38,6 +40,8 @@ pub struct Presentation {
     pub plots: usize,
     /// The reader asked to review the proposed parcels.
     pub review: bool,
+    /// The reader asked for the delivered parcels to be archived.
+    pub archive: bool,
 }
 
 /// Parcels whose latest stops fall within this many points share one symbol.
@@ -54,6 +58,7 @@ struct Plot {
 enum Tool {
     Open(Selection),
     Review,
+    Archive,
 }
 
 impl Canvas {
@@ -84,6 +89,7 @@ impl Canvas {
         &mut self,
         ui: &mut Ui,
         tracks: &[Tracked],
+        archive: &[Parcel],
         proposed: usize,
         wait: &mut LivingWait,
         notice: Option<&str>,
@@ -205,9 +211,11 @@ impl Canvas {
             ArchiveState::Failed(fault) => Some(fault.clone()),
             ArchiveState::Absent | ArchiveState::Open => self.map.fault().map(str::to_owned),
         };
-        match self.tools(ui, rect, tracks, proposed, notice.or(map_fault.as_deref())) {
+        let notice = notice.or(map_fault.as_deref());
+        match self.tools(ui, rect, tracks, archive, proposed, notice) {
             Some(Tool::Open(selected)) => presentation.selected = Some(selected),
             Some(Tool::Review) => presentation.review = true,
+            Some(Tool::Archive) => presentation.archive = true,
             None => {}
         }
         presentation
@@ -218,6 +226,7 @@ impl Canvas {
         ui: &Ui,
         rect: Rect,
         tracks: &[Tracked],
+        archive: &[Parcel],
         proposed: usize,
         notice: Option<&str>,
     ) -> Option<Tool> {
@@ -227,7 +236,20 @@ impl Canvas {
             .map(|track| track.parcel.id)
             .collect();
         let can_refit = !self.follow && tracks.len() > unknown.len();
-        if unknown.is_empty() && !can_refit && notice.is_none() && proposed == 0 {
+        let delivered = tracks.iter().any(|track| {
+            track
+                .parcel
+                .history
+                .as_ref()
+                .is_some_and(|history| history.delivered)
+        });
+        if unknown.is_empty()
+            && !can_refit
+            && notice.is_none()
+            && proposed == 0
+            && !delivered
+            && archive.is_empty()
+        {
             return None;
         }
         let mut chosen = None;
@@ -248,6 +270,31 @@ impl Canvas {
                     }
                     if !unknown.is_empty() && ui.button("Parcels without a location").clicked() {
                         chosen = Some(Tool::Open(Selection::from_ids(&unknown)));
+                    }
+                    if delivered {
+                        let archive = ui.button("Archive delivered parcels");
+                        #[cfg(feature = "egui-test")]
+                        eternalist_apps::witness::anchor(
+                            ui,
+                            trackie_contract::ARCHIVE,
+                            archive.rect,
+                        );
+                        if archive.clicked() {
+                            chosen = Some(Tool::Archive);
+                        }
+                    }
+                    if !archive.is_empty() {
+                        let archived = ui.button("Archived parcels");
+                        #[cfg(feature = "egui-test")]
+                        eternalist_apps::witness::anchor(
+                            ui,
+                            trackie_contract::ARCHIVED,
+                            archived.rect,
+                        );
+                        if archived.clicked() {
+                            let ids: Vec<_> = archive.iter().map(|parcel| parcel.id).collect();
+                            chosen = Some(Tool::Open(Selection::from_ids(&ids)));
+                        }
                     }
                     if proposed > 0 {
                         let review = ui.button(match proposed {
@@ -364,6 +411,7 @@ fn markers(ui: &mut Ui, frame: Frame, tracks: &[Tracked], amplified: bool) -> Pr
         selected,
         plots: grouped.len(),
         review: false,
+        archive: false,
     }
 }
 

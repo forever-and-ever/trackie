@@ -78,14 +78,19 @@ const OPEN: GuideGesture = GuideGesture::new(
     "Select its symbol, or choose Parcels without a location to find it by number.",
     &[],
 );
+const ARCHIVE: GuideGesture = GuideGesture::new(
+    "Archive delivered parcels",
+    "Choose Archive delivered parcels to take them off the map. Archived parcels lists them.",
+    &[],
+);
 /// A held modifier is not a Shortcut; the guide cannot filter this row itself, so it comes last.
 const FIELDS: GuideGesture = GuideGesture::new(
     "Show symbol fields",
     "Hold Alt (Option on Mac) to set each symbol’s tracking number, carrier and expected day beside it. Select a number to open the carrier’s tracking page.",
     &[],
 );
-const MAP_POINTER: [GuideGesture; 7] = [TRAIL, PAN, SCROLL, PINCH, FIT, OPEN, FIELDS];
-const MAP_TOUCH: [GuideGesture; 6] = [TRAIL, PAN, PINCH, FIT, OPEN, FIELDS];
+const MAP_POINTER: [GuideGesture; 8] = [TRAIL, PAN, SCROLL, PINCH, FIT, OPEN, ARCHIVE, FIELDS];
+const MAP_TOUCH: [GuideGesture; 7] = [TRAIL, PAN, PINCH, FIT, OPEN, ARCHIVE, FIELDS];
 
 const HISTORY: GuideGesture = GuideGesture::new(
     "Read tracking history",

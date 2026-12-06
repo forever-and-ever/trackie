@@ -1,8 +1,8 @@
 use brass_poolrooms::chrome;
-use egui::{Id, Modal, ScrollArea, TextEdit, Ui};
+use egui::{Id, Modal, ScrollArea, TextEdit, TextFormat, TextStyle, Ui, text::LayoutJob};
 use trackie_engine::{Parcel, When};
 
-use crate::{bookkeeper::Tracked, canvas};
+use crate::canvas;
 
 pub enum Selection {
     Parcel(i64),
@@ -33,9 +33,10 @@ pub struct Draft {
     text: String,
 }
 
+/// `parcels` is the book in its own order, archive included.
 pub fn draw(
     ui: &Ui,
-    tracks: &[Tracked],
+    parcels: &[&Parcel],
     selection: &mut Selection,
     draft: &mut Draft,
     removing: bool,
@@ -46,8 +47,8 @@ pub fn draw(
         ui.set_width(360.0_f32.min(ui.ctx().content_rect().width() - 40.0));
         match selection {
             Selection::Parcel(id) => {
-                if let Some(track) = tracks.iter().find(|track| track.parcel.id == *id) {
-                    show_parcel(ui, &track.parcel, draft, removing, checking, fault)
+                if let Some(parcel) = parcels.iter().find(|parcel| parcel.id == *id) {
+                    show_parcel(ui, parcel, draft, removing, checking, fault)
                 } else {
                     Decision::Close
                 }
@@ -57,21 +58,11 @@ pub fn draw(
                 let chosen = ScrollArea::vertical()
                     .max_height(360.0)
                     .show(ui, |ui| {
-                        tracks
+                        parcels
                             .iter()
-                            .filter(|track| ids.contains(&track.parcel.id))
-                            .find_map(|track| {
-                                let parcel = &track.parcel;
-                                ui.button(match &parcel.description {
-                                    Some(description) => description.clone(),
-                                    None => format!(
-                                        "{} · {}",
-                                        canvas::designation(&parcel.carrier.name),
-                                        parcel.number
-                                    ),
-                                })
-                                .clicked()
-                                .then_some(parcel.id)
+                            .filter(|parcel| ids.contains(&parcel.id))
+                            .find_map(|parcel| {
+                                ui.button(entry(ui, parcel)).clicked().then_some(parcel.id)
                             })
                     })
                     .inner;
@@ -89,6 +80,38 @@ pub fn draw(
         return Decision::Close;
     }
     response.inner
+}
+
+/// A parcel's line in a list: what the reader calls it, then its carrier and number.
+fn entry(ui: &Ui, parcel: &Parcel) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    if let Some(description) = &parcel.description {
+        job.append(
+            &format!("{description}\n"),
+            0.0,
+            TextFormat::simple(
+                TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            ),
+        );
+    }
+    job.append(
+        &format!(
+            "{} · {}",
+            canvas::designation(&parcel.carrier.name),
+            parcel.number
+        ),
+        0.0,
+        TextFormat::simple(
+            TextStyle::Monospace.resolve(ui.style()),
+            if parcel.description.is_some() {
+                chrome::MUTED
+            } else {
+                ui.visuals().text_color()
+            },
+        ),
+    );
+    job
 }
 
 fn show_parcel(
@@ -122,6 +145,9 @@ fn show_parcel(
     let describe = (described.lost_focus() && draft.text.trim() != kept)
         .then(|| Decision::Describe(parcel.id, draft.text.clone()));
 
+    if parcel.archived {
+        ui.label(chrome::muted("Archived"));
+    }
     if let Some(history) = &parcel.history {
         ui.strong(&history.status);
         if let Some(expected) = &history.expected {

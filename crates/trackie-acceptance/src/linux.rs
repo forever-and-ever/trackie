@@ -13,8 +13,8 @@ use jiff::Timestamp;
 use pmtiles::{Compression, PmTilesWriter, TileCoord, TileType};
 use tempfile::tempdir;
 use trackie_contract::{
-    ADD_FAULT, ADD_NUMBER, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME, PROPOSALS, REMOVE,
-    destination, expected, first_stop, plot, proposal,
+    ADD_FAULT, ADD_NUMBER, ARCHIVE, ARCHIVED, EMPTY_HINT, GUIDE, Observation, POPUP, PRODUCT_NAME,
+    PROPOSALS, REMOVE, destination, expected, first_stop, plot, proposal,
 };
 use trackie_engine::{
     Book, Carrier, Expected, Failure, History, Proposal, Provider, Scan, Sources, TrackingNumber,
@@ -168,6 +168,7 @@ fn story(testbed: &Testbed, binary: &Path, artifacts: Option<&Path>) -> Result<(
         testbed, binary, &restart, &session, &mut probe, first_id, artifacts,
     )?;
     verify_proposal(testbed, &restart, &session, &mut probe, artifacts)?;
+    verify_archive(&restart, &session, &mut probe, artifacts)?;
     restart.terminate()?;
     tray_manager.terminate()?;
     Ok(())
@@ -228,6 +229,33 @@ fn verify_proposal(
         described == [Some(LABEL.to_owned())] && book.proposals()?.is_empty(),
         "the tracked proposal did not settle into one described parcel: {described:?}"
     );
+    Ok(())
+}
+
+/// Archiving takes the delivered parcel off the map and leaves its details within reach.
+fn verify_archive(
+    app: &Application<'_>,
+    session: &X11Session<'_, '_>,
+    probe: &mut Probe<Observation>,
+    artifacts: Option<&Path>,
+) -> Result<()> {
+    let (x, y) = settled_anchor(probe, app, ARCHIVE)?.center();
+    let _ = session.click(x, y, Button::Primary)?;
+    probe.wait(app, WAIT, "the delivered parcel left the map", |frame| {
+        frame.state.parcels == 1 && frame.anchor(ARCHIVE).is_none()
+    })?;
+    let (x, y) = settled_anchor(probe, app, ARCHIVED)?.center();
+    let _ = session.click(x, y, Button::Primary)?;
+    let _ = settled_anchor(probe, app, POPUP)?;
+    if let Some(artifacts) = artifacts {
+        session
+            .capture()?
+            .save_png(artifacts.join("archived.png"))?;
+    }
+    let _ = session.key(Key::Escape)?;
+    probe.wait(app, WAIT, "dismissed the archived parcel", |frame| {
+        !frame.state.popup
+    })?;
     Ok(())
 }
 

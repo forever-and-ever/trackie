@@ -23,6 +23,8 @@ pub struct Tracked {
 
 pub struct Projection {
     pub tracks: Vec<Tracked>,
+    /// Parcels taken off the map.
+    pub archive: Vec<Parcel>,
     /// Parcels awaiting a check that is due.
     pub due: u32,
     pub geocoding_fault: Option<String>,
@@ -33,12 +35,23 @@ pub struct Projection {
     pub mail_fault: Option<String>,
 }
 
+impl Projection {
+    /// Every parcel in the book, on the map or off it.
+    pub fn parcels(&self) -> impl Iterator<Item = &Parcel> {
+        self.tracks
+            .iter()
+            .map(|track| &track.parcel)
+            .chain(&self.archive)
+    }
+}
+
 /// A change to the book that needs no source and so no waiting.
 pub enum Amendment {
     Describe(i64, String),
     /// Track the proposed parcel under the given description.
     Accept(TrackingNumber, String),
     Decline(TrackingNumber),
+    ArchiveDelivered,
 }
 
 pub struct Bookkeeper {
@@ -139,6 +152,7 @@ impl Bookkeeper {
                                         Amendment::Describe(id, description) => registry.book.describe(id, &description),
                                         Amendment::Accept(number, description) => registry.book.accept(&number, &description),
                                         Amendment::Decline(number) => registry.book.decline(&number),
+                                        Amendment::ArchiveDelivered => registry.book.archive_delivered(),
                                     }?;
                                 },
                                 recv(changed) -> message => {
@@ -315,7 +329,11 @@ impl Registry {
             .map_err(|_| anyhow::anyhow!("parcel check alarm poisoned"))? = next;
         let _ = wake.wake();
 
-        let parcels = self.book.parcels()?;
+        let (archive, parcels): (Vec<_>, Vec<_>) = self
+            .book
+            .parcels()?
+            .into_iter()
+            .partition(|parcel| parcel.archived);
         if let Places::Unneeded(cache) = &self.places
             && parcels
                 .iter()
@@ -346,6 +364,7 @@ impl Registry {
             .collect();
         let _ = outbox.offer(Ok(Projection {
             tracks,
+            archive,
             due: self.book.due()?,
             geocoding_fault,
             removal_fault: self.removal_fault.clone(),

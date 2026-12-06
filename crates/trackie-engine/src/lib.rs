@@ -170,6 +170,8 @@ pub struct Parcel {
     pub description: Option<String>,
     pub history: Option<History>,
     pub fault: Option<String>,
+    /// Off the map, though still in the book.
+    pub archived: bool,
 }
 
 /// A parcel the mail suggests, awaiting the reader's verdict.

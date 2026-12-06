@@ -72,7 +72,8 @@ impl Book {
                 fault TEXT,
                 next_check INTEGER,
                 retry INTEGER,
-                description TEXT
+                description TEXT,
+                archived INTEGER NOT NULL DEFAULT 0
             ) STRICT;
             CREATE TABLE IF NOT EXISTS pause (
                 source TEXT PRIMARY KEY,
@@ -106,21 +107,20 @@ impl Book {
                  DROP TABLE refusal;",
             )?;
         }
-        // Earlier books retried a failed check no sooner than an answered one.
-        if !schema.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('parcel') WHERE name = 'retry')",
-            [],
-            |row| row.get(0),
-        )? {
-            schema.execute_batch("ALTER TABLE parcel ADD COLUMN retry INTEGER;")?;
-        }
-        // Earlier books knew a parcel by its number alone.
-        if !schema.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('parcel') WHERE name = 'description')",
-            [],
-            |row| row.get(0),
-        )? {
-            schema.execute_batch("ALTER TABLE parcel ADD COLUMN description TEXT;")?;
+        // What earlier books lacked: a failed check was retried no sooner than an answered
+        // one, a parcel was known by its number alone, and every parcel stayed on the map.
+        for (column, kind) in [
+            ("retry", "INTEGER"),
+            ("description", "TEXT"),
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !schema.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('parcel') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )? {
+                schema.execute_batch(&format!("ALTER TABLE parcel ADD COLUMN {column} {kind};"))?;
+            }
         }
         schema.commit()?;
         Ok(Self(connection))
@@ -128,7 +128,8 @@ impl Book {
 
     pub fn parcels(&self) -> Result<Vec<Parcel>> {
         let mut statement = self.0.prepare(
-            "SELECT id, number, carrier, history, fault, description FROM parcel ORDER BY id",
+            "SELECT id, number, carrier, history, fault, description, archived
+             FROM parcel ORDER BY id",
         )?;
         let mut rows = statement.query([])?;
         let mut parcels = Vec::new();
@@ -147,12 +148,14 @@ impl Book {
                     .map(restore_checkpoint_status),
                 fault: row.get(4)?,
                 description: row.get(5)?,
+                archived: row.get(6)?,
             });
         }
         Ok(parcels)
     }
 
-    /// Enters the parcel, or names anew one already entered, and checks it if a check is due.
+    /// Enters the parcel, or names anew one already entered and returns it to the map, and
+    /// checks it if a check is due.
     pub fn add(
         &mut self,
         number: &TrackingNumber,
@@ -165,7 +168,7 @@ impl Book {
         let (id, history, fault) = transaction.query_row(
             "INSERT INTO parcel (number, carrier, next_check, description) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(number) DO UPDATE
-             SET description = COALESCE(excluded.description, description)
+             SET description = COALESCE(excluded.description, description), archived = 0
              RETURNING id, history IS NOT NULL, fault",
             params![
                 number.as_str(),
@@ -206,6 +209,15 @@ impl Book {
 
     pub fn remove(&mut self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM parcel WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Takes every delivered parcel off the map. Each stays in the book.
+    pub fn archive_delivered(&mut self) -> Result<()> {
+        self.0.execute(
+            "UPDATE parcel SET archived = 1 WHERE history ->> '$.delivered'",
+            [],
+        )?;
         Ok(())
     }
 

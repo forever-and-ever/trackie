@@ -12,7 +12,9 @@ the carrier last said of it: at a facility, in transit, in flight, in customs,
 out for delivery, delivered, awaited, or in trouble; the legend in the map's
 upper-left corner names them. Select a symbol to read the scans, open the carrier's
 tracking page, check the parcel at once, or remove it. Parcels without a resolved location
-remain available from the map's upper-right control.
+remain available from the map's upper-right control. **Archive delivered parcels** there
+takes every delivered parcel off the map; **Archived parcels** lists them, and entering
+an archived parcel's number again returns it to the map.
 
 While Trackie is running, it checks each undelivered parcel four hours after
 its last answered check. A failed check is tried again after 15 minutes, each
